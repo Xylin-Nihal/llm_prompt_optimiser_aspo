@@ -1,6 +1,6 @@
 # TokenWise / ASPO: Project Overview
 
-*Last updated: 2026-11-20. Companion to `IMPLEMENTATION_PLAN.md`. The plan is the source of truth for decisions; this file explains the whole project, every formula and every decision in one place. If the two disagree, the plan wins and this file should be fixed.*
+*Last updated: 2026-11-27. Companion to `IMPLEMENTATION_PLAN.md`. The plan is the source of truth for decisions; this file explains the whole project, every formula and every decision in one place. If the two disagree, the plan wins and this file should be fixed.*
 
 ---
 
@@ -146,7 +146,7 @@ This is done once, before the policy is used at run time.
 | **M0** Tokenizer layer | `aspo/tokenizers.py` | ✅ 2026-11-25 | `count_tokens(text, model)`: tiktoken for OpenAI models, Hugging Face tokenizers for open models, provider counting endpoint or a flagged approximation otherwise. `price_per_token(model)` from LiteLLM's cost table. LRU cache, because the loop counts tokens at every step. |
 | **M1** Intake + Segmenter | `aspo/segmenter.py`, `aspo/protected.py`, `aspo/types.py`, `aspo/lexicon.py` | ✅ 2026-11-15 | Accepts text or chat messages. Assigns 11 roles. Detects 12 span kinds. Exact reconstruction (`to_text()`, `to_messages()`). Hard/soft tiers, removal units and intake checks (`aspo/intake.py`) added 2026-11-26. |
 | **M2** Intent & Complexity Analyzer | `aspo/analyzer.py` | ✅ v1 2026-11-16 | 10 task types (qa, rag_qa, summarization, code, reasoning, extraction, classification, transformation, creative, chitchat) with probabilities, plus complexity C (formula 2). Length in T_M tokens done (with M0). To add: the prototype term (2b), a 400-prompt labelled evaluation set. |
-| **M3** Pilot scorer | `aspo/scorer.py` | ⏳ | A cheap, non-learned scorer (IDF, or leave-one-out drift, formula 1). Proves the loop and validator work before the policy exists, and is a baseline in the ablations. |
+| **M3** Pilot scorer | `aspo/scorer.py` | ✅ 2026-11-27 | Three non-learned scorers: IDF (formula 1a), leave-one-out drift + query relevance (formulas 1, 1b; sentence or word level) and random. Proves the loop and validator work before the policy exists, and is a baseline in the ablations. |
 | **M4** Learned policy | `aspo/policy.py`, `training/` | ⏳ | LLMLingua-2-style classifier fine-tuned with one-shot REINFORCE (formulas 12–14). Hard-span words forced to keep. Re-run at every loop step. |
 | **M5** Normalize + removal loop | `aspo/optimizers.py` | ⏳ | M5.1 normalize (whitespace, filler phrases, JSON minify; never Python or YAML). M5.2 the removal loop (formulas 10–11). M5.3 optional lexical rewrite (formula 7), reported as a separate ablation. |
 | **M6** Validator | `aspo/validator.py` | ✅ 2026-11-27 | Four checks (formula 9) inside the loop, and a final check after it. |
@@ -191,11 +191,13 @@ $$
 I(u) = \alpha\,\big[1 - \cos\big(e(P),\, e(P \setminus u)\big)\big] + (1-\alpha)\,\cos\big(e(u),\, e(q)\big)
 $$
 
-- **u** is a unit (a sentence, or a word group); **P ∖ u** is the prompt with u removed; **q** is the question segment.
+- **u** is a unit (a sentence by default, or one removal unit); **P ∖ u** is the prompt with u's removable words deleted; **q** is the original QUESTION + INSTRUCTION text (the whole prompt if there is none).
 - The first term is **leave-one-out drift**: how much the whole prompt's meaning moves if u is deleted. Big drift means u matters.
-- The second term is **relevance to the question**: how close u is to what is being asked.
-- **α** balances the two. If there is no question, α = 1.
-- Units with the **lowest** I(u) are removed first.
+- The second term is **relevance to the question**: how close u is to what is being asked (negative cosines count as 0).
+- As built, each term is divided by its maximum over the candidates before mixing, so both lie in [0, 1]; **α = 0.5**.
+- **(1a) IDF variant:** I_idf(u) = mean over the words w of u of idf(w)·φ(w), with idf(w) = ln((1+N)/(1+df(w))) + 1 over the N sentences of the prompt and φ = 0.3 for function words. No models.
+- **(1b) Sentence level:** every word w in sentence s scores I(s) · I_idf(w) / max I_idf, so words are ordered inside a sentence.
+- Units with the **lowest** score are removed first. A random scorer is the random-removal baseline.
 
 ### (2) Complexity score (M2)
 
@@ -533,15 +535,14 @@ Three seeds for any sampling. 95% bootstrap confidence intervals. Paired bootstr
 7. Full evaluation — baselines, main runs, ablations, sweeps, statistics.
 8. Paper — filled only with results from `results/`.
 
-**Progress (2026-11-20):**
+**Progress (2026-11-27):**
 
 - [x] M1 segmenter, protected spans, types, lexicon, CLI
 - [x] M2 analyzer v1, CLI
-- [x] 81 tests passing (48 segmenter and protected-span, 33 analyzer)
+- [x] M0 tokenizer layer; M1 tiers + intake; M6 validator (NLI threshold 0.05); M3 pilot scorer
+- [x] 362 tests passing
 - [x] Plan decisions: formula numbering, word-level removal, one-shot REINFORCE, reward gate, soft spans as atomic units, hard-tier reading, checkpoint and compute
-- [ ] M0 tokenizer layer ← **next**
-- [ ] M6 validator
-- [ ] M5 normalize + removal loop with M3
+- [ ] M5 normalize + removal loop with M3 ← **next**
 - [ ] Pilot comparison vs LLMLingua-2 (go / no-go)
 - [ ] M4 learned policy
 - [ ] M7, M8

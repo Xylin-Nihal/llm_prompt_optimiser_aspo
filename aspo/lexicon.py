@@ -47,6 +47,22 @@ ENTITY_STOPWORDS = frozenset(
     """.split()
 )
 
+#: English function words and fillers: low prior importance for the M3 IDF scorer.
+#: Negations are not listed; they sit inside hard NEGATION spans and are never scored.
+FUNCTION_WORDS = frozenset(
+    """
+    a an the this that these those it its i me my we our us you your they them their he
+    him his she her and or but so yet nor for of to in on at by from with into onto about
+    as than then there here is are was were be been being am do does did has have had
+    will would shall should can could may might must also just really very quite rather
+    basically actually simply literally kindly please some any each every such which who
+    whom whose what when where while if because although though since until up down out
+    over under again further once own same too both either other more most much many
+    few all only well even still already now ok okay oh hi hello hey thanks thank sure
+    like i'm you're it's that's let's going want would like
+    """.split()
+)
+
 PERSONA_PREFIXES = (
     "you are",
     "you're",

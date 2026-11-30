@@ -405,15 +405,24 @@ class Validator:
             chunks.append((text[start:end], n))
         return chunks
 
-    def _prompt_vector(self, segment_texts: list[str]) -> list[float] | None:
-        """Chunked mean e(P) = Σ n_c·e(c) / Σ n_c over all chunks of all segments."""
-        chunks = [c for t in segment_texts for c in self._chunks(t)]
-        if not chunks:
-            return None
-        todo = list(dict.fromkeys(t for t, _ in chunks if self._emb_cache.get_(t) is None))
+    def vectors(self, prompts: list[list[str]]) -> list[list[float] | None]:
+        """e(·) for several prompts (each a list of segment texts), with every chunk
+        not yet cached encoded in one batch. Used by the M3 drift scorer."""
+        chunked = [[c for t in texts for c in self._chunks(t)] for texts in prompts]
+        todo = list(dict.fromkeys(t for cs in chunked for t, _ in cs
+                                  if self._emb_cache.get_(t) is None))
         if todo:
             for t, v in zip(todo, self.embedder.encode(todo)):
                 self._emb_cache.put(t, [float(x) for x in v])
+        return [self._mean(cs) for cs in chunked]
+
+    def _prompt_vector(self, segment_texts: list[str]) -> list[float] | None:
+        """Chunked mean e(P) = Σ n_c·e(c) / Σ n_c over all chunks of all segments."""
+        return self.vectors([segment_texts])[0]
+
+    def _mean(self, chunks: list[tuple[str, int]]) -> list[float] | None:
+        if not chunks:
+            return None
         total = sum(n for _, n in chunks)
         vec: list[float] | None = None
         for t, n in chunks:

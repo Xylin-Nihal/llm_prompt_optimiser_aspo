@@ -4,7 +4,7 @@
 
 This plan is the single source of truth for the code and the paper. Where the paper draft and the plan disagree, the decision and the reason are recorded in §3.
 
-*Last updated: 2026-11-27 · Status: M0 Tokenizer ✅ · M1 Segmenter ✅ (tiers + intake) · M2 Analyzer (v1) ✅ · M6 Validator ✅ · removal loop, pilot scorer, policy ⏳*
+*Last updated: 2026-11-27 · Status: M0 Tokenizer ✅ · M1 Segmenter ✅ (tiers + intake) · M2 Analyzer (v1) ✅ · M3 Pilot scorer ✅ · M6 Validator ✅ · removal loop, policy ⏳*
 
 ---
 
@@ -112,9 +112,10 @@ Built: 10 task types, role-weighted lexical cues plus structural features, a sof
 - **Analyzer evaluation set:** 400 prompts from LMSYS-Chat-1M or ShareGPT, labelled independently by two people. Report Cohen's κ and macro-F1 for rules-only vs rules + prototypes. This is a paper table.
 - Role in the new design: the analyzer supplies the task type and C, which set the validator's strictness through τ(C).
 
-### M3 — Pilot removal scorer `aspo/scorer.py` ⏳ (built before the policy)
+### M3 — Pilot removal scorer `aspo/scorer.py` ✅ (2026-11-27)
 - A simple, cheap scorer for the removal loop. It is used to test the loop and as the **pilot baseline**.
-- Word score: inverse document frequency over the prompt, or leave-one-out drift at sentence level (formula (1)). The lowest-scoring words are removed first.
+- Word score: inverse document frequency over the prompt (formula (1a)), or leave-one-out drift at sentence level (formulas (1) and (1b)). The lowest-scoring words are removed first. A random scorer gives the random-removal baseline.
+- Units are `Segment.removal_units()`, addressed as (segment id, index). The loop state is the set of removed units; `apply_removals` rebuilds the segment texts from the original, so hard spans are never touched.
 - Purpose: prove that the loop and the validator work before the policy is trained, and provide a non-learned baseline for the ablations.
 
 ### M4 — Learned removal policy `aspo/policy.py`, `training/` ⏳ (after the pilot)
@@ -180,7 +181,12 @@ LiteLLM, giving one interface for OpenAI, Anthropic, Gemini and Ollama. Passes s
 
 ```
         e(·) = all-MiniLM-L6-v2 sentence embedding; T_M(·) = token count under target model M; a "word" is a whitespace unit with attached punctuation
-(1)   I(u)     = α·[1 − cos(e(P), e(P∖u))] + (1−α)·cos(e(u), e(q))        pilot scorer (M3)
+(1)   I(u)     = α·d̂(u) + (1−α)·r̂(u)                                       pilot scorer (M3, drift)
+        d(u) = 1 − cos(e(P), e(P∖u)),  r(u) = max(0, cos(e(u), e(q))),  x̂ = x / max_u x,  α = 0.5
+        q = original text of the QUESTION + INSTRUCTION segments (whole prompt if none)
+(1a)  I_idf(u) = mean_{w∈u} idf(w)·φ(w),  idf(w) = ln((1+N)/(1+df(w))) + 1 over the N sentences of P
+        φ(w) = 0.3 for function words, else 1 (punctuation-only tokens not damped)      pilot scorer (M3, IDF)
+(1b)  sentence level (default): u = a sentence s; each unit w ∈ s scores I(s) · I_idf(w) / max I_idf
 (2)   C        = Σ_k w_k·f_k ,  Σ w_k = 1,  k ∈ {task, reasoning, constraints, length, technical, structure}
         f_length      = min(1, log(1+T_M(P)) / log(1+T_ref))
         f_task        = Σ_t p(t|P)·κ_t
@@ -321,7 +327,8 @@ aspo/
   analyzer.py                                       ✅ v1
   tokenizers.py                                     ✅
   intake.py validator.py                            ✅
-  scorer.py policy.py optimizers.py
+  scorer.py                                         ✅
+  policy.py optimizers.py
   adapters.py pipeline.py __init__.py __main__.py
 server.py          # FastAPI OpenAI-compatible proxy
 dashboard.py       # Streamlit demo
@@ -389,4 +396,13 @@ Dependencies stay optional so the core runs without heavy libraries: `[tok]` tik
 - The forward direction (P ⊨ P′) is ≈1 for every deletion (AUC 0.65), so on deletions N is decided by the backward direction. Forward is kept because it costs nothing (batched) and guards the optional rewrite (M5.3), which can add words.
 - Caveat: 48 pairs, written by us, threshold chosen on the same set. Re-tune on the validation split with real loop candidates (BACKLOG M6).
 
-**Tests:** 328 passing (48 segmenter/protected-span + 33 analyzer + 43 tokenizer + 151 tiers + 18 intake + 35 validator, 4 of which load the real models and are marked `slow`).
+### ✅ M3 Pilot removal scorer (2026-11-27)
+- `aspo/scorer.py`. Scorer protocol: `score(sp, removed) -> {UnitRef: score}` for the units not yet removed; higher = keep longer. `rank()` returns them lowest first (ties: prompt order), which is what the M5 loop consumes.
+- `IDFScorer` (formula (1a)): in-prompt inverse sentence frequency on the current text, with function words damped by φ = 0.3 (`FUNCTION_WORDS` in `aspo/lexicon.py`). No models.
+- `DriftScorer` (formulas (1), (1b)): leave-one-out drift + relevance to the query, both scaled to [0, 1] by their maximum (decision: without the scaling the drift term, ≈0.001–0.05, would be swamped by relevance, ≈0.1–0.7). Uses the validator's chunked-mean embedding and cache (new `Validator.vectors()` batches P, every P∖u, q and every u in one encode call). Sentence level by default (plan §5 M3); `granularity="word"` gives exact formula (1) per unit.
+- `RandomScorer`: a fixed random order per seed (the random-removal baseline).
+- State: `UnitRef = (segment id, index into removal_units())`; `apply_removals(sp, removed)` → replacements, via the new `Segment.text_without(units)` (whitespace between kept words collapses to one original run, preferring the one with line breaks so paragraphs and indentation survive).
+- Measured (RTX 4050, 958-word prompt, 958 units): IDF ≈ 10 ms per step; drift-sentence ≈ 0.4 s first call, 0.2 s per later step; drift-word ≈ 2.8 s / 1.5 s.
+- Observed on the example prompt: IDF and drift-sentence both remove "the", "you", "for", "and", "Could", "please" first and keep "$94.9 billion", "revenue", dates. Drift-sentence also drops section labels ("Context:"), which BACKLOG M1 already flags.
+
+**Tests:** 362 passing (48 segmenter/protected-span + 33 analyzer + 43 tokenizer + 151 tiers + 18 intake + 35 validator + 34 scorer; 5 load the real models and are marked `slow`).

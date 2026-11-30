@@ -3,6 +3,7 @@
 from .analyzer import AnalyzerConfig, IntentAnalyzer, analyze
 from .intake import EmptyPromptError, IntakeResult, check_intake
 from .protected import detect_protected_spans
+from .scorer import DriftScorer, IDFScorer, RandomScorer, ScoredUnit, apply_removals, rank, removal_units
 from .segmenter import Segmenter, SegmenterConfig, segment
 from .tokenizers import (
     ModelPrice,
@@ -28,6 +29,13 @@ from .types import (
 from .validator import CheckResult, ValidationResult, Validator, ValidatorConfig, tau
 
 __all__ = [
+    "IDFScorer",
+    "DriftScorer",
+    "RandomScorer",
+    "ScoredUnit",
+    "rank",
+    "removal_units",
+    "apply_removals",
     "Validator",
     "ValidatorConfig",
     "ValidationResult",

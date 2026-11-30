@@ -10,6 +10,7 @@ Offsets convention
 
 from __future__ import annotations
 
+import bisect
 import copy
 import re
 from dataclasses import dataclass, field
@@ -231,6 +232,37 @@ class Segment:
                 units.append(RemovalUnit(a, b, self.text[a:b]))
             i += 1
         return units
+
+    def text_without(self, units) -> str:
+        """``text`` with the given removal units deleted (offsets into ``text``).
+
+        Between two kept words, the original whitespace runs that separated them
+        collapse into one: the run with the most line breaks (the later one on a tie,
+        so the next line's indentation is kept), or the first run if none has a line
+        break. The text's own leading and trailing whitespace is kept. Removing
+        nothing returns ``text``; removing every word returns ""."""
+        spans = sorted((u.start, u.end) for u in units)
+        if not spans:
+            return self.text
+        t = self.text
+        starts = [s for s, _ in spans]
+
+        def gone(a: int, b: int) -> bool:             # word [a, b) inside a removed unit
+            i = bisect.bisect_right(starts, a) - 1
+            return i >= 0 and spans[i][0] <= a and b <= spans[i][1]
+
+        words = [m.span() for m in _WORD.finditer(t) if not gone(*m.span())]
+        if not words:
+            return ""
+        out = [t[:len(t) - len(t.lstrip())]]          # leading whitespace
+        for (pa, pb), (a, b) in zip(words, words[1:]):
+            out.append(t[pa:pb])
+            runs = re.findall(r"\s+", t[pb:a])
+            nl = [r for r in runs if "\n" in r]
+            out.append(max(reversed(nl), key=lambda r: r.count("\n")) if nl else runs[0])
+        out.append(t[words[-1][0]:words[-1][1]])
+        out.append(t[len(t.rstrip()):])               # trailing whitespace
+        return "".join(out)
 
     def to_dict(self) -> dict[str, Any]:
         return {

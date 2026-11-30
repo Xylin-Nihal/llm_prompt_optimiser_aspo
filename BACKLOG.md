@@ -13,7 +13,9 @@ How to read this file:
 
 Tick the boxes as items are done, and add new items as modules are built.
 
-*Last updated: 2026-11-27 · built: M0, M1 (incl. tiers + intake), M2 v1, M6 · next: M3 pilot scorer + M5 loop*
+*Last updated: 2026-11-27 · built: M0, M1 (incl. tiers + intake), M2 v1, M3 pilot scorer, M6 (incl. NLI decision) · next: M5 normalize + removal loop · tests: 362 passing*
+
+**MVP progress:** M0 ✅ · M1 ✅ · M2 ✅ v1 · M3 ✅ · M4 (not needed for the MVP) · M5 ⏳ · M6 ✅ · M7 ⏳ · M8 ⏳
 
 ---
 
@@ -47,6 +49,7 @@ Tick the boxes as items are done, and add new items as modules are built.
 
 - [x] **Two-tier protection mapping** (done 2026-11-26). `Tier` on every `ProtectedSpan`, `span_tier(kind, role)`, `Segment.hard_spans / soft_spans / is_hard() / removal_units()`. OTHER segments count as hard. A soft span that overlaps a hard span is promoted to hard.
 - [x] **Intake checks** (done 2026-11-26, `aspo/intake.py`). Empty prompts raise `EmptyPromptError`. A prompt longer than the model's context window (or `max_tokens`) returns `optimise=False, reason="too_long"` and is sent unchanged.
+- [ ] **[MVP]** Make line-start structure markers non-removable: Markdown header marks (`###`), list bullets (`-`, `*`) and numbering (`1.`). Today they are ordinary removal units; the M3 example removed the `###` of `### Context`. Fix in `removal_units()` (or mark them hard) before the M5 loop runs on Markdown prompts.
 - [ ] **[post-MVP]** Decide whether section labels ("Context:", "Question:") should be hard. Today they are ordinary removable words; the validator's Q check only guards that a QUESTION/FORMAT segment is not removed entirely.
 - [ ] **[post-MVP]** Simple language check. Non-English prompts get the "safe" preset, which removes filler only.
 - [ ] **[post-MVP]** Install spaCy plus `en_core_web_sm` in `.venv` and re-run the tests with NER on. Today, entities come from rules only.
@@ -84,14 +87,27 @@ Tick the boxes as items are done, and add new items as modules are built.
 
 ---
 
-## M3 — Pilot removal scorer `aspo/scorer.py` ⏳
+## M3 — Pilot removal scorer `aspo/scorer.py` ✅
 
-**MVP scope:** an IDF-style word scorer (or leave-one-out drift, formula (1)) that returns one score per removable word, respecting hard spans and atomic soft spans.
+Built 2026-11-27: `IDFScorer` (formula 1a), `DriftScorer` (formulas 1 and 1b, sentence or word level), `RandomScorer` (baseline), plus `rank()`, `removal_units()`, `apply_removals()` and `Segment.text_without()`. Every scorer respects hard spans (they are never units) and atomic soft spans (one unit each).
 
-**Open work after the MVP version**
+**Open work**
 
-- [ ] **[post-MVP]** Implement both variants (IDF and leave-one-out drift) and compare them.
-- [ ] **[paper]** Use it as the "pilot loop without the learned policy" baseline.
+- [x] Both variants (IDF and leave-one-out drift) implemented, plus a random baseline.
+- [ ] **[MVP]** Pick the default scorer for the M5 loop. Suggestion: IDF for speed (≈10 ms per step), drift-sentence as the stronger pilot (≈0.2–0.4 s per step on ~1,000 words). Decide once the loop runs on the example prompts.
+- [ ] **[paper]** Compare IDF vs drift-sentence vs drift-word vs random inside the loop (compression at equal validator pass, and answer quality). This is the "pilot loop without the learned policy" baseline.
+- [ ] **[post-MVP]** Tune α (0.5) and the function-word weight φ (0.3) on the validation split.
+- [ ] **[post-MVP]** Speed up drift: score only the sentences that changed since the last step, or move the vector maths to numpy/torch (the per-candidate mean is pure Python today).
+
+**Limitations**
+
+- IDF is computed inside the prompt only (no corpus statistics). On a short prompt most words occur once, so the function-word list decides the order; a topic word repeated in many sentences scores low and may be removed early (the validator has to catch it).
+- The function-word list and the sentence splitter (break after `.` `!` `?` + space, and at newlines) are English-only.
+- Drift-word embeds single words with MiniLM, so its relevance term is weak; it is also slow (≈1.5–2.8 s per step on ~1,000 words).
+- Each drift term is scaled by its maximum over the candidates (x / max x). This departs from the plain formula (1), and is stated as such in §6 of the plan.
+- Section labels ("Context:", "Question:") are ordinary words, so they can be ranked low and removed (see M1 open work).
+
+` inside a merged gap only when it keeps one of the original runs; mixed line endings are not otherwise changed.
 
 ---
 
@@ -175,6 +191,7 @@ Tick the boxes as items are done, and add new items as modules are built.
 
 ## Evaluation and paper (after the MVP)
 
+- [x] `eval/nli_probe.py`: the 48-pair NLI probe behind the M6 threshold decision.
 - [ ] `eval/` harness: `datasets.py`, `baselines.py`, `metrics.py`, `run_benchmark.py`, writing `results/*.csv`.
 - [ ] Baselines: random, truncation, Selective Context, LLMLingua, LongLLMLingua, LLMLingua-2, LLM-DCP, TACO-RL.
 - [ ] Statistics: 3 seeds, bootstrap CIs, paired bootstrap and McNemar tests, Pareto curves.
