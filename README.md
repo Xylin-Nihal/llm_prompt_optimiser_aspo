@@ -93,7 +93,7 @@ The M5 loop will repeat the last four steps (rank, remove a batch of k units, va
 - **Two tiers:**
   - **Hard** spans are never removed. They are NEGATION, CONSTRAINT, FORMAT, CODE and PLACEHOLDER spans anywhere, plus every span inside SYSTEM, INSTRUCTION, QUESTION, FORMAT, OTHER or CODE segments.
   - **Soft** spans are numbers, dates, entities, URLs, emails, paths and quotes inside context-like segments. Each soft span can only be removed whole, as one atomic unit.
-- `Segment.removal_units()` lists what may be removed: every word that doesn't touch a hard span, with each soft span as one unit. `Segment.text_without(units)` rebuilds the text without them.
+- `Segment.removal_units()` lists what may be removed: every word that doesn't touch a hard span, with each soft span as one unit. Markdown structure at the start of a line (`###`, `-`, `*`, `1.`, `a)`, `>`, `---`, table pipes) is never removable, so the layout survives. `Segment.text_without(units)` rebuilds the text without them.
 - Rebuilding is exact: `sp.to_text()` (or `to_messages()`) returns the input byte for byte. `sp.to_text({seg_id: new_text})` swaps in new segment texts.
 - **Intake:** an empty prompt raises `EmptyPromptError`. A prompt longer than the model's context window is passed through unoptimised (`optimise=False, reason="too_long"`).
 - CLI: `python -m aspo examples/rag_prompt.txt` (table view), add `--json` for full JSON; `python -m aspo examples/chat.json` for chat messages.
@@ -107,7 +107,7 @@ The M5 loop will repeat the last four steps (rank, remove a batch of k units, va
 
 ### M3 Pilot removal scorer
 
-Every scorer returns one score per remaining removal unit; a higher score means the unit is kept longer. `rank()` sorts the units lowest first.
+Every scorer returns one score per remaining removal unit; a higher score means the unit is kept longer. `rank()` sorts the units lowest first. **IDF is the default**: `make_scorer()` returns it, and `make_scorer("drift" | "drift-word" | "random")` builds the others for comparisons and baselines.
 
 | Scorer | Formula | Cost (≈1,000 words, RTX 4050) |
 |---|---|---|
@@ -148,7 +148,7 @@ aspo/
   __main__.py                   segmenter CLI (becomes the main CLI in M8)
 eval/nli_probe.py               NLI threshold experiment (M6 decision)
 examples/                       rag_prompt.txt, chat.json
-tests/                          one test file per module (362 tests; `slow` = real models)
+tests/                          one test file per module (381 tests; `slow` = real models)
 IMPLEMENTATION_PLAN.md          design, formulas, progress log (source of truth)
 PROJECT_OVERVIEW.md             plain-language explanation of the project
 BACKLOG.md                      open work and limitations per module

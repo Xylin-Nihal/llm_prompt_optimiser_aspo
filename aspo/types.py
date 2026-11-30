@@ -127,6 +127,8 @@ class RemovalUnit:
 
 
 _WORD = re.compile(r"\S+")
+_MARKER = re.compile(r"#{1,6}|[-*+•]|\d{1,3}[.)]|\(\d{1,3}\)|[A-Za-z][.)]|\([A-Za-z]\)|>+|[-*_=]{3,}")
+_TABLE_CELL = re.compile(r"[|:\-]*\|[|:\-]*")
 
 
 @dataclass
@@ -186,6 +188,29 @@ class Segment:
         end = start + 1 if end is None else end
         return any(s < end and start < e for s, e in self.hard_intervals())
 
+    def structure_markers(self) -> list[tuple[int, int]]:
+        """(start, end) of every Markdown structure marker: a word at the start of a
+        line (after any other markers) that is a header mark (``#`` … ``######``), a
+        bullet (``-`` ``*`` ``+`` ``•``), a list number or letter (``1.`` ``2)``
+        ``(3)`` ``a.`` ``b)`` ``(c)``), a quote mark (``>``) or a rule (``---``).
+        On a table line (starting with ``|``), every word made only of ``|``, ``-``
+        and ``:`` is a marker too. These keep the prompt's layout, so they are not
+        removable (plan §5 M1, BACKLOG M1)."""
+        out: list[tuple[int, int]] = []
+        line_start, table = True, False
+        cursor = 0
+        for m in _WORD.finditer(self.text):
+            if "\n" in self.text[cursor:m.start()] or cursor == 0:
+                line_start = True
+                table = m.group().startswith("|")
+            cursor = m.end()
+            w = m.group()
+            if (line_start and _MARKER.fullmatch(w)) or (table and _TABLE_CELL.fullmatch(w)):
+                out.append(m.span())
+            else:
+                line_start = False
+        return out
+
     def removal_units(self) -> list[RemovalUnit]:
         """The removable units of this segment, in order.
 
@@ -193,8 +218,10 @@ class Segment:
         * The words that overlap a soft span form one unit (overlapping soft spans
           merge into one unit). If any of those words is hard, the whole unit is
           kept, so a soft span is never partly removed.
+        * Line-start structure markers (``structure_markers()``) are never returned,
+          and a soft span that touches one is kept whole, like a hard word.
         * Every other word is its own unit."""
-        hard = self.hard_intervals()
+        hard = merge_intervals(self.hard_intervals() + self.structure_markers())
 
         def overlaps(a: int, b: int, ivs) -> bool:
             return any(s < b and a < e for s, e in ivs)

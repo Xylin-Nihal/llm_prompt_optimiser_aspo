@@ -4,7 +4,7 @@
 
 This plan is the single source of truth for the code and the paper. Where the paper draft and the plan disagree, the decision and the reason are recorded in §3.
 
-*Last updated: 2026-11-27 · Status: M0 Tokenizer ✅ · M1 Segmenter ✅ (tiers + intake) · M2 Analyzer (v1) ✅ · M3 Pilot scorer ✅ · M6 Validator ✅ · removal loop, policy ⏳*
+*Last updated: 2026-11-30 · Status: M0 Tokenizer ✅ · M1 Segmenter ✅ (tiers + intake) · M2 Analyzer (v1) ✅ · M3 Pilot scorer ✅ · M6 Validator ✅ · removal loop, policy ⏳*
 
 ---
 
@@ -405,4 +405,8 @@ Dependencies stay optional so the core runs without heavy libraries: `[tok]` tik
 - Measured (RTX 4050, 958-word prompt, 958 units): IDF ≈ 10 ms per step; drift-sentence ≈ 0.4 s first call, 0.2 s per later step; drift-word ≈ 2.8 s / 1.5 s.
 - Observed on the example prompt: IDF and drift-sentence both remove "the", "you", "for", "and", "Could", "please" first and keep "$94.9 billion", "revenue", dates. Drift-sentence also drops section labels ("Context:"), which BACKLOG M1 already flags.
 
-**Tests:** 362 passing (48 segmenter/protected-span + 33 analyzer + 43 tokenizer + 151 tiers + 18 intake + 35 validator + 34 scorer; 5 load the real models and are marked `slow`).
+### ✅ Default scorer + structure markers (2026-11-30)
+- **Decision: IDF is the default scorer.** `make_scorer(name=None)` → `IDFScorer()`; names `idf`, `drift` (sentence level), `drift-word`, `random`. The M5 loop takes `scorer=` and falls back to the default; the other scorers remain for the pilot comparison and the baselines.
+- **M1: line-start structure markers are non-removable.** `Segment.structure_markers()` (header marks, bullets, list numbers and letters, quote marks, rules, table pipes at the start of a line); `removal_units()` excludes them, and a soft span touching one is kept whole. **Decision:** excluded from the units rather than made hard spans, so they do not inflate the analyzer's constraint factor (f_constraints counts hard spans).
+
+**Tests:** 381 passing (48 segmenter/protected-span + 33 analyzer + 43 tokenizer + 167 tiers + 18 intake + 35 validator + 37 scorer; 5 load the real models and are marked `slow`).

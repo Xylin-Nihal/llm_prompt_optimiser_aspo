@@ -20,6 +20,10 @@ Scorers (higher score = more important = removed later)
 * ``DriftScorer`` - formula (1): leave-one-out embedding drift plus relevance to
                     the query, at sentence level (default) or word level.
 * ``RandomScorer``- the random-removal baseline (a fixed random order per seed).
+
+``make_scorer(name)`` builds one by name. The default is ``"idf"`` (decided
+2026-11-30): fast and model-free, so the loop and the proxy use it unless a caller
+picks another. The others stay for the pilot comparison, baselines and ablations.
 """
 
 from __future__ import annotations
@@ -42,7 +46,7 @@ UnitRef = tuple[int, int]          # (segment id, index into seg.removal_units()
 
 __all__ = [
     "UnitRef", "ScoredUnit", "Scorer", "IDFScorer", "DriftScorer", "RandomScorer",
-    "removal_units", "apply_removals", "rank",
+    "removal_units", "apply_removals", "rank", "make_scorer", "DEFAULT_SCORER", "SCORERS",
 ]
 
 _SENT_BREAK = re.compile(r"(?<=[.!?])\s+|\n+")
@@ -278,3 +282,26 @@ class RandomScorer:
               removed: frozenset[UnitRef] = frozenset()) -> dict[UnitRef, float]:
         return {ref: random.Random(f"{self.seed}:{ref[0]}:{ref[1]}").random()
                 for ref in removal_units(sp) if ref not in removed}
+
+
+# =========================================================================== by name
+DEFAULT_SCORER = "idf"
+SCORERS = ("idf", "drift", "drift-word", "random")
+
+
+def make_scorer(name: str | None = None, *, validator: "Validator | None" = None,
+                seed: int = 0, **kwargs) -> Scorer:
+    """Build a scorer by name; ``None`` gives the default (``DEFAULT_SCORER``).
+
+    ``validator`` is shared with the drift scorers (same model and embedding cache);
+    ``seed`` is for ``random``; other keyword arguments go to the scorer itself."""
+    name = DEFAULT_SCORER if name is None else name
+    if name == "idf":
+        return IDFScorer(**kwargs)
+    if name in ("drift", "drift-sentence"):
+        return DriftScorer(validator, granularity="sentence", **kwargs)
+    if name == "drift-word":
+        return DriftScorer(validator, granularity="word", **kwargs)
+    if name == "random":
+        return RandomScorer(seed)
+    raise ValueError(f"unknown scorer {name!r}; choose from {', '.join(SCORERS)}")

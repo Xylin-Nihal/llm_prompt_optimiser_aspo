@@ -259,3 +259,26 @@ def test_real_drift_sentence_keeps_facts_drops_filler(sp):
     pos = {x.unit.text: i for i, x in reversed(list(enumerate(r)))}
     assert pos["please"] < pos["$94.9 billion"]
     assert pos["the"] < pos["revenue"]
+
+
+# ---------------------------------------------------------------- default scorer
+def test_default_scorer_is_idf():
+    from aspo.scorer import DEFAULT_SCORER, make_scorer
+    assert DEFAULT_SCORER == "idf" and isinstance(make_scorer(), IDFScorer)
+
+
+def test_make_scorer_by_name():
+    from aspo.scorer import make_scorer
+    v = fake_validator()
+    assert make_scorer("drift", validator=v).name == "drift-sentence"
+    assert make_scorer("drift-word", validator=v).name == "drift-word"
+    assert make_scorer("random", seed=3).seed == 3
+    assert make_scorer("idf", function_weight=0.5).function_weight == 0.5
+    with pytest.raises(ValueError):
+        make_scorer("bm25")
+
+
+def test_markdown_markers_are_never_ranked():
+    sp2 = segment("### Context\nApple sells phones.\n\n### Question\n- What does Apple sell?", NO_SPACY)
+    texts = [x.unit.text for x in rank(IDFScorer(), sp2)]
+    assert "###" not in texts and "-" not in texts

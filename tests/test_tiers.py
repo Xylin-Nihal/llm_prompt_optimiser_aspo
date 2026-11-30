@@ -165,3 +165,54 @@ def test_removing_all_units_keeps_every_hard_span():
             keep[u.start:u.end] = [False] * (u.end - u.start)
         for p in s.hard_spans:
             assert all(keep[p.start:p.end]), p
+
+
+# ---------------------------------------------------------------- structure markers
+def _ctx(text):
+    return Segment(id=0, role=R.CONTEXT, text=text, start=0, end=len(text))
+
+
+@pytest.mark.parametrize("text, markers", [
+    ("### Context\nApple sells phones.", ["###"]),
+    ("# Title", ["#"]),
+    ("- one\n* two\n+ three\n• four", ["-", "*", "+", "•"]),
+    ("1. first\n2) second\n(3) third", ["1.", "2)", "(3)"]),
+    ("a. alpha\nb) beta\n(c) gamma", ["a.", "b)", "(c)"]),
+    ("  - indented bullet\n    1. nested number", ["-", "1."]),
+    ("> - quoted bullet", [">", "-"]),
+    ("text\n---\nmore", ["---"]),
+    ("| Year | Revenue |\n|---|---|\n| 2024 | 94 |", ["|", "|", "|", "|---|---|", "|", "|", "|"]),
+])
+def test_structure_markers_detected(text, markers):
+    s = _ctx(text)
+    assert [text[a:b] for a, b in s.structure_markers()] == markers
+
+
+@pytest.mark.parametrize("text", [
+    "The range is 3 - 5 units.",          # a dash mid-line is a word, not a bullet
+    "Revenue grew #1 in the region.",
+    "Use a > b to compare.",
+    "Cats - and dogs.",
+])
+def test_mid_line_symbols_are_not_markers(text):
+    assert _ctx(text).structure_markers() == []
+
+
+def test_markers_are_not_removal_units():
+    text = "### Notes\n- Apple sells phones\n1. Read it"
+    units = [u.text for u in _ctx(text).removal_units()]
+    assert "###" not in units and "-" not in units and "1." not in units
+    assert {"Notes", "Apple", "sells", "Read"} <= set(units)
+
+
+def test_soft_span_touching_a_marker_is_kept_whole():
+    text = "1. 2024 was a good year"
+    s = _ctx(text)
+    s.protected = [ProtectedSpan(0, 7, K.NUMBER, "1. 2024", Tier.SOFT)]
+    assert all(u.start >= 7 for u in s.removal_units())
+
+
+def test_removing_everything_keeps_the_layout():
+    text = "### Notes\n- Apple sells phones\n- Banana"
+    s = _ctx(text)
+    assert s.text_without(s.removal_units()) == "###\n-\n-"

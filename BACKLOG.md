@@ -13,7 +13,7 @@ How to read this file:
 
 Tick the boxes as items are done, and add new items as modules are built.
 
-*Last updated: 2026-11-27 · built: M0, M1 (incl. tiers + intake), M2 v1, M3 pilot scorer, M6 (incl. NLI decision) · next: M5 normalize + removal loop · tests: 362 passing*
+*Last updated: 2026-11-30 · built: M0, M1 (incl. tiers + intake), M2 v1, M3 pilot scorer, M6 (incl. NLI decision) · next: M5 normalize + removal loop · tests: 381 passing*
 
 **MVP progress:** M0 ✅ · M1 ✅ · M2 ✅ v1 · M3 ✅ · M4 (not needed for the MVP) · M5 ⏳ · M6 ✅ · M7 ⏳ · M8 ⏳
 
@@ -49,7 +49,7 @@ Tick the boxes as items are done, and add new items as modules are built.
 
 - [x] **Two-tier protection mapping** (done 2026-11-26). `Tier` on every `ProtectedSpan`, `span_tier(kind, role)`, `Segment.hard_spans / soft_spans / is_hard() / removal_units()`. OTHER segments count as hard. A soft span that overlaps a hard span is promoted to hard.
 - [x] **Intake checks** (done 2026-11-26, `aspo/intake.py`). Empty prompts raise `EmptyPromptError`. A prompt longer than the model's context window (or `max_tokens`) returns `optimise=False, reason="too_long"` and is sent unchanged.
-- [ ] **[MVP]** Make line-start structure markers non-removable: Markdown header marks (`###`), list bullets (`-`, `*`) and numbering (`1.`). Today they are ordinary removal units; the M3 example removed the `###` of `### Context`. Fix in `removal_units()` (or mark them hard) before the M5 loop runs on Markdown prompts.
+- [x] **Line-start structure markers are non-removable** (done 2026-11-30). `Segment.structure_markers()` finds Markdown header marks (`#`–`######`), bullets (`-` `*` `+` `•`), list numbers and letters (`1.` `2)` `(3)` `a.` `b)` `(c)`), quote marks (`>`), rules (`---`) and table pipes (`|`, `|---|`) at the start of a line (after indentation or other markers). `removal_units()` leaves them out, and a soft span that touches one is kept whole. They are *not* hard spans, so they do not count toward the analyzer's constraint factor; they cannot be lost because the loop always rebuilds text from the original.
 - [ ] **[post-MVP]** Decide whether section labels ("Context:", "Question:") should be hard. Today they are ordinary removable words; the validator's Q check only guards that a QUESTION/FORMAT segment is not removed entirely.
 - [ ] **[post-MVP]** Simple language check. Non-English prompts get the "safe" preset, which removes filler only.
 - [ ] **[post-MVP]** Install spaCy plus `en_core_web_sm` in `.venv` and re-run the tests with NER on. Today, entities come from rules only.
@@ -61,6 +61,8 @@ Tick the boxes as items are done, and add new items as modules are built.
 - Without spaCy, ENTITY detection is weaker: capitalised-phrase rules only.
 - Constraint and format detection depends on cue words. An unusual phrasing of a constraint can be missed, and a missed hard span is not protected.
 - Negation spans protect the whole clause, so entities and numbers inside a negated sentence in a document become hard. This is safe, but lowers compression on negation-heavy documents.
+- A line that starts with a capital letter plus a full stop ("A. Smith wrote …") is read as a lettered list marker, so that initial is kept. Harmless, but slightly lowers compression.
+- Structure markers are not checked by the validator's H check (they are not hard spans); they are safe only because removal always goes through `removal_units()`. A future rewrite step (M5.3) must respect them too.
 - Intake counts text only (no chat-template tokens, no images), so a prompt just under the context window can still be rejected by the provider.
 - If a model's context window is not in LiteLLM's table, the length is not checked; `notes` says so.
 
@@ -94,7 +96,7 @@ Built 2026-11-27: `IDFScorer` (formula 1a), `DriftScorer` (formulas 1 and 1b, se
 **Open work**
 
 - [x] Both variants (IDF and leave-one-out drift) implemented, plus a random baseline.
-- [ ] **[MVP]** Pick the default scorer for the M5 loop. Suggestion: IDF for speed (≈10 ms per step), drift-sentence as the stronger pilot (≈0.2–0.4 s per step on ~1,000 words). Decide once the loop runs on the example prompts.
+- [x] **Default scorer: IDF** (decided 2026-11-30). `make_scorer(name=None)` returns `IDFScorer()`; `make_scorer("drift" | "drift-word" | "random")` builds the others, which stay for the pilot comparison, baselines and ablations. The M5 loop will take a `scorer=` argument and fall back to the default.
 - [ ] **[paper]** Compare IDF vs drift-sentence vs drift-word vs random inside the loop (compression at equal validator pass, and answer quality). This is the "pilot loop without the learned policy" baseline.
 - [ ] **[post-MVP]** Tune α (0.5) and the function-word weight φ (0.3) on the validation split.
 - [ ] **[post-MVP]** Speed up drift: score only the sentences that changed since the last step, or move the vector maths to numpy/torch (the per-candidate mean is pure Python today).
