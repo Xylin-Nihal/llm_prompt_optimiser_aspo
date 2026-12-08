@@ -4,7 +4,7 @@
 
 This plan is the single source of truth for the code and the paper. Where the paper draft and the plan disagree, the decision and the reason are recorded in §3.
 
-*Last updated: 2026-12-08 · Status: M0 Tokenizer ✅ · M1 Segmenter ✅ (tiers + intake) · M2 Analyzer (v1) ✅ · M3 Pilot scorer ✅ · M5 Normalize + loop ✅ · M6 Validator ✅ · policy, adapter, delivery ⏳*
+*Last updated: 2026-12-08 · Status: M0 Tokenizer ✅ · M1 Segmenter ✅ (tiers + intake) · M2 Analyzer (v1) ✅ · M3 Pilot scorer ✅ · M5 Normalize + loop ✅ · M6 Validator ✅ · M7 Adapter ✅ · policy, delivery ⏳*
 
 ---
 
@@ -167,8 +167,20 @@ Validator frequency f: 1 in the pilot. Later, f is measured (for example 1, 2, 4
 - **Files:** `aspo/validator.py`, `tests/test_validator.py`. sentence-transformers goes in the `[nlp]` extra.
 - **Risks to measure:** NLI may score shortened text too low and reject too often (measure on the examples). DeBERTa truncates at 512 tokens, so very long instruction segments are only partly checked.
 
-### M7 — Model Adapter `aspo/adapters.py` ⏳
+### M7 — Model Adapter `aspo/adapters.py` ✅ (2026-12-08)
 LiteLLM, giving one interface for OpenAI, Anthropic, Gemini and Ollama. Passes streaming through unchanged. Tells M0 which tokenizer and prices apply to the target model.
+
+**Build plan (agreed 2026-12-08)**
+- `ModelAdapter(model, AdapterConfig).complete(prompt | messages, **params) -> Completion`: text, finish reason, the provider's prompt/completion token counts next to our M0 count (`token_overhead` = provider − ours, i.e. chat-template tokens), latency, cost from M0 prices, `cached`, `exact`, `truncated`.
+- `stream(...) -> Stream`: the provider's chunks passed through unchanged; `Stream.completion` is filled at the end (usage requested with `stream_options.include_usage`). Never cached.
+- `model_info(model)`: tokenizer, exactness, price, context window, all from M0. The adapter raises `ContextWindowError` before calling if prompt + `max_tokens` exceed the window.
+- **Decision: synchronous only**; async comes with the M8 proxy.
+- **Decision: response cache** (SQLite, stdlib) only when `cache_path` is given and only at temperature 0, keyed by sha256(model, messages, params). Off in the library (no prompt is stored by default); the eval scripts always pass `results/cache/responses.sqlite`. A hit keeps the original call's latency, so formula (6) can still be measured.
+- **Ollama:** `ollama/x` is sent as `ollama_chat/x` (the model's own chat template), and `num_ctx` is set per call (prompt × 1.1 + `max_tokens` + 256, rounded up to 1,024, at least 2,048). Ollama otherwise cuts a prompt to its default window without an error; a provider count below 0.9 × ours is flagged `truncated`.
+- Retries with backoff (2 s, doubled) on LiteLLM's RateLimitError, Timeout, APIConnectionError, ServiceUnavailableError and InternalServerError; other errors are raised at once. Keys only from the environment / `.env`, never logged.
+- **Decision: target models** `ollama/qwen2.5:7b` and `ollama/llama3.1:8b` (pulled locally; the plan's two open models). The OpenAI model is added when a key is available.
+- **Decision: answer scoring is part of M7:** `eval/answer_probe.py` sends the original and the compressed prompts of the cached samples at temperature 0 and scores GSM8K exact match (final number) and HotpotQA / LongBench token F1 (SQuAD normalisation, max over gold answers). Ablation rows: check F off; reasoning freeze off and exemplars kept (GSM8K).
+- **Files:** `aspo/adapters.py`, `tests/test_adapters.py` (fake LiteLLM; one `slow` test calls Ollama), `eval/answer_probe.py`, `tests/test_answer_scoring.py`.
 
 ### M8 — Delivery surfaces ⏳
 - **Library:** `aspo.optimize(prompt, model, preset="balanced") -> (optimized, report)` in `aspo/pipeline.py`.
@@ -342,11 +354,12 @@ aspo/
   intake.py validator.py                            ✅
   scorer.py                                         ✅
   policy.py optimizers.py
-  adapters.py pipeline.py __init__.py __main__.py
+  adapters.py                                       ✅
+  pipeline.py __init__.py __main__.py
 server.py          # FastAPI OpenAI-compatible proxy
 dashboard.py       # Streamlit demo
 training/          # policy training (REINFORCE), reward grid search
-eval/  datasets.py baselines.py metrics.py run_benchmark.py
+eval/  datasets.py ✅ nli_probe.py loop_probe.py real_probe.py answer_probe.py ✅ baselines.py run_benchmark.py
 data/  analyzer_labels.csv   (400 hand-labelled prompts)
 results/           (generated only)
 tests/ one test file per module
@@ -484,3 +497,33 @@ Dependencies stay optional so the core runs without heavy libraries: `[tok]` tik
 - **Decision (user, option B): reasoning questions are frozen whatever their length** (`frozen_question_tasks = {REASONING}`, reasoning only, not code). The analyzer labels all 50 GSM8K prompts reasoning and all 70 HotpotQA/LongBench prompts rag_qa, so the rule changes math prompts only. Cost on GSM8K: TR 52.8% → 52.5%; test problems kept intact 10% → 100%. If M2 mislabels a math prompt, the 30-word rule still applies. Rejected: keep as is (A), raise the word limit (C, undoes decision 2), wait for M7 (D).
 
 **Tests:** 452 (446 fast + 6 slow): 34 segmenter + 14 protected + 33 analyzer + 43 tokenizer + 181 tiers + 22 intake + 39 validator + 42 scorer + 44 optimizer.
+
+### ✅ M7 Model adapter + answer probe (2026-12-08)
+- Built as planned (§5 M7): `aspo/adapters.py` (`ModelAdapter.complete / stream`, `model_info`, `ContextWindowError`, `ResponseCache`), `eval/answer_probe.py` (EM / F1 / "gold contained"), Ollama `qwen2.5:7b` and `llama3.1:8b` pulled. Llama's HF tokenizer is gated, so its T_M is approximated and flagged until `HF_TOKEN` is set.
+- **First answer numbers** (`python -m eval.answer_probe -m <model> --n 10`; first 10 cached items per dataset; temperature 0; P = original, P′ = compressed; "gold contained" = the normalised gold answer occurs in the reply). **n = 10 per cell: indicative only, not paper numbers.**
+
+| Model | Dataset | Config | TR | quality P → P′ | +/− items | gold contained P → P′ | reply words P → P′ |
+|---|---|---|---|---|---|---|---|
+| Qwen2.5-7B | HotpotQA (F1) | default | 22.1% | 42.4 → 11.4 | 0/8 | 90 → 80% | 12 → 26 |
+| | | no check F | 26.4% | 42.4 → 10.8 | 0/8 | 90 → 80% | 12 → 26 |
+| | LongBench (F1) | default | 32.4% | 44.9 → 34.7 | 4/3 | 30 → 0% | 17 → 14 |
+| | | no check F | 35.4% | 44.9 → 34.6 | 1/6 | 30 → 0% | 17 → 15 |
+| | GSM8K (EM) | **default** | **48.5%** | **100 → 100** | 0/0 | | |
+| | | no reasoning freeze | 48.8% | 100 → **70** | 0/3 | | |
+| | | exemplars kept | 0.9% | 100 → 100 | 0/0 | | |
+| Llama-3.1-8B | HotpotQA (F1) | default | 23.6% | 73.3 → 26.0 | 2/7 | 80 → 100% | 2 → 17 |
+| | | no check F | 28.2% | 73.3 → 23.1 | 1/7 | 80 → 90% | 2 → 18 |
+| | LongBench (F1) | **default** | 32.8% | 55.8 → **46.1** | 2/4 | 30 → 10% | 11 → 11 |
+| | | no check F | 35.5% | 55.8 → **33.7** | 1/6 | 30 → 0% | 11 → 10 |
+| | GSM8K (EM) | default | 52.5% | 70 → 80 | 1/0 | | |
+| | | no reasoning freeze | 52.8% | 70 → 80 | 3/2 | | |
+| | | exemplars kept | 0.9% | 70 → 80 | 1/0 | | |
+
+- **Findings.**
+  (a) **The reasoning freeze is confirmed on real answers.** Qwen without it gets 3 of 10 GSM8K problems wrong, one of them the "Josh flips a house" problem (65,000 instead of 70,000: "increased value house 150%" lost its "by"). With it: 10/10 at 48.5% TR.
+  (b) **Compressed few-shot exemplars cost nothing here** (same accuracy as "exemplars kept" on both models, at ≈50% vs 1% TR). Llama's +1 item is the same with exemplars kept, so it is noise, not compression.
+  (c) **Check F helps on LongBench** (Llama F1 −9.7 with F vs −22.1 without; Qwen 4/3 vs 1/6 wins/losses).
+  (d) **New defect, M1: the brevity instruction is not protected.** HotpotQA's "Give a short answer." became "short": the FORMAT segment has no protected span (no cue matches "short answer"), and NLI scores the damaged instruction 0.96 both ways. The models then answer in sentences (Llama 2 → 17 words), so F1 collapses (73 → 26) although the right answer is still in the reply (80 → 100% contained). Decision needed (BACKLOG M1).
+  (e) Formula (6) on this laptop: t_ASPO (1.5–66 s, LongBench longest) is of the same order as local t_LLM (3–20 s), so compression rarely pays in latency here; the saving that matters is $ and tokens with paid APIs. The first original call per run includes model loading, which inflates t_LLM(P).
+
+**Tests:** 478 (471 fast + 7 slow): 34 segmenter + 14 protected + 33 analyzer + 43 tokenizer + 181 tiers + 22 intake + 39 validator + 42 scorer + 44 optimizer + 18 adapters + 8 answer scoring.

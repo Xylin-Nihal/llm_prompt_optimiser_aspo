@@ -13,9 +13,9 @@ How to read this file:
 
 Tick the boxes as items are done, and add new items as modules are built.
 
-*Last updated: 2026-12-08 · built: M0, M1 (incl. tiers + intake + question phrases + section labels), M2 v1, M3 pilot scorer, M5 normalize + loop, M6 (incl. NLI decision + check F), real-data probe · next: M7 adapter · tests: 452 (446 fast + 6 slow)*
+*Last updated: 2026-12-08 · built: M0, M1 (incl. tiers + intake + question phrases + section labels), M2 v1, M3 pilot scorer, M5 normalize + loop, M6 (incl. NLI decision + check F), real-data probe · M7 adapter + answer probe · next: M8 · tests: 478 (471 fast + 7 slow)*
 
-**MVP progress:** M0 ✅ · M1 ✅ · M2 ✅ v1 · M3 ✅ · M4 (not needed for the MVP) · M5 ✅ · M6 ✅ · M7 ⏳ · M8 ⏳
+**MVP progress:** M0 ✅ · M1 ✅ · M2 ✅ v1 · M3 ✅ · M4 (not needed for the MVP) · M5 ✅ · M6 ✅ · M7 ✅ · M8 ⏳
 
 ---
 
@@ -52,6 +52,7 @@ Tick the boxes as items are done, and add new items as modules are built.
 - [x] **Line-start structure markers are non-removable** (done 2026-11-30). `Segment.structure_markers()` finds Markdown header marks (`#`–`######`), bullets (`-` `*` `+` `•`), list numbers and letters (`1.` `2)` `(3)` `a.` `b)` `(c)`), quote marks (`>`), rules (`---`) and table pipes (`|`, `|---|`) at the start of a line (after indentation or other markers). `removal_units()` leaves them out, and a soft span that touches one is kept whole. They are *not* hard spans, so they do not count toward the analyzer's constraint factor; they cannot be lost because the loop always rebuilds text from the original.
 - [x] **Section labels are always kept** (decided 2026-12-08). `Segment.section_labels()`: the segment header (`text[:body_start]`, e.g. "### Context", "Question: "), every Markdown heading line in full, and a line-start label of at most four words ending in a colon ("Leaflet:", "Customer message:"). Left out of `removal_units()` like structure markers; not hard spans.
 - [x] **Question phrases are hard spans** (decided 2026-12-08). New span kind `INTERROGATIVE`, detected in QUESTION segments only: wh-phrases ("how much/many/long/often…", "what kind of", "what", "which", "who", "when", "where", "why", "how", "whether") and the auxiliary that opens a yes/no question ("Is …?", "Did …?"). Always hard; not counted as technical content by the analyzer.
+- [ ] **[MVP] Decision needed: protect brevity / length instructions** (found by the M7 answer probe, 2026-12-08). "Answer … Give a short answer." (a FORMAT segment) has no protected span, so the loop cut it to "short"; NLI scored that 0.96 both ways. Both models then answered in sentences (HotpotQA F1 73 → 26 for Llama, while the answer was still in the reply). Options: add brevity cues ("short answer", "briefly", "concise", "one word", "only the answer", "in N words") as FORMAT/CONSTRAINT spans; and/or freeze short FORMAT segments like short questions.
 - [ ] **[post-MVP]** Simple language check. Non-English prompts get the "safe" preset, which removes filler only.
 - [ ] **[post-MVP]** Install spaCy plus `en_core_web_sm` in `.venv` and re-run the tests with NER on. Today, entities come from rules only.
 - [ ] **[paper]** Measure segmenter role accuracy on a small hand-labelled set. Optional, but it backs the "role-aware" claim.
@@ -188,14 +189,26 @@ Built 2026-12-02: `normalize()` (M5.1) and `optimize_prompt()` (M5.2) with backo
 
 ---
 
-## M7 — Model adapter `aspo/adapters.py` ⏳
+## M7 — Model adapter `aspo/adapters.py` ✅
 
-**MVP scope:** LiteLLM calls to OpenAI and Ollama, streaming passed through, and the target model handed to M0.
+Built 2026-12-08: `ModelAdapter.complete()` / `stream()` over LiteLLM, `model_info()` from M0, a context-window check before calling, retries with backoff, provider-vs-M0 token counts, an opt-in SQLite response cache (temperature 0), Ollama routed through `ollama_chat/` with `num_ctx` sized per prompt. Answer scoring in `eval/answer_probe.py`. Target models pulled: `ollama/qwen2.5:7b`, `ollama/llama3.1:8b`.
 
-**Open work after the MVP version**
+**Open work**
 
-- [ ] **[post-MVP]** Test with Anthropic and Gemini.
-- [ ] **[paper]** Response caching at temperature 0, for reproducible evaluation runs.
+- [x] **Decisions (2026-12-08):** sync only (async with M8); cache on in eval, off in the library; Ollama 7–8B models; answer scoring included in M7.
+- [ ] **[post-MVP]** Test with OpenAI (needs `OPENAI_API_KEY` in `.env`), Anthropic and Gemini. For Claude and Gemini, feed the provider token counts into M0's `calibrate()`.
+- [ ] **[post-MVP]** Async `acomplete` / `astream` for the M8 proxy.
+- [ ] **[post-MVP]** Set `HF_TOKEN` (accept the Llama licence on Hugging Face) so Llama-3.1 token counts are exact; today they are approximated and flagged.
+- [ ] **[paper]** Full answer probe: all cached items (50 / 50 / 20), both Ollama models, plus the OpenAI model; then the 200-item test split with `eval/run_benchmark.py`.
+- [x] Response caching at temperature 0 for reproducible evaluation runs (done in M7).
+
+**Limitations**
+
+- Ollama on a 6 GB GPU: a 7–8B model plus a ≈7k-token window does not fully fit, so long prompts run partly on the CPU (slow; latency numbers for formula (6) are laptop numbers, not provider numbers).
+- `token_overhead` mixes chat-template tokens with counting error; it is exact only when M0's count is exact.
+- `truncated` is a heuristic (provider count < 0.9 × ours).
+- The cache key includes every call parameter, so changing `max_tokens` re-runs the call.
+- Streaming responses are never cached.
 
 ---
 

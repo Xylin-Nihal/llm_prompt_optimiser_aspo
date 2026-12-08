@@ -150,7 +150,7 @@ This is done once, before the policy is used at run time.
 | **M4** Learned policy | `aspo/policy.py`, `training/` | ⏳ | LLMLingua-2-style classifier fine-tuned with one-shot REINFORCE (formulas 12–14). Hard-span words forced to keep. Re-run at every loop step. |
 | **M5** Normalize + removal loop | `aspo/optimizers.py` | ✅ 2026-12-02 | M5.1 normalize (whitespace, filler phrases, JSON minify; never Python or YAML). M5.2 the removal loop (formulas 10–11). M5.3 optional lexical rewrite (formula 7), reported as a separate ablation. |
 | **M6** Validator | `aspo/validator.py` | ✅ 2026-11-27 | Four checks (formula 9) inside the loop, and a final check after it. |
-| **M7** Model adapter | `aspo/adapters.py` | ⏳ | LiteLLM interface to OpenAI, Anthropic, Gemini, Ollama. Passes streaming through. Tells M0 which tokenizer and price apply. |
+| **M7** Model adapter | `aspo/adapters.py` | ✅ 2026-12-08 | LiteLLM interface to OpenAI, Anthropic, Gemini, Ollama. Passes streaming through. Tells M0 which tokenizer and price apply, compares the provider's token count with ours, and caches temperature-0 responses for evaluation. `eval/answer_probe.py` measures answer quality before and after compression. |
 | **M8** Delivery | `aspo/pipeline.py`, `server.py`, `dashboard.py`, `aspo/__main__.py` | ⏳ | Library, proxy (adds `X-TokenWise-*` headers), CLI, dashboard. Safeguards: overhead gate, fallback, logging off by default, `prefix_freeze` to keep provider prompt caching working. |
 | Eval harness | `eval/` | ⏳ | `datasets.py`, `baselines.py`, `metrics.py`, `run_benchmark.py`. Writes `results/*.csv` and plots. |
 
@@ -551,9 +551,10 @@ Three seeds for any sampling. 95% bootstrap confidence intervals. Paired bootstr
 - [x] Plan decisions: formula numbering, word-level removal, one-shot REINFORCE, reward gate, soft spans as atomic units, hard-tier reading, checkpoint and compute
 - [x] M5 decisions: query-aware IDF, stop on a single failure (skip optional), question words protected
 - [x] 2026-12-08 decisions: stop confirmed; short questions frozen, long ones keep question phrases; reasoning (math) questions frozen at any length; validator check F; section labels kept; real-data probe (HotpotQA, LongBench, GSM8K)
-- [ ] M7 model adapter ← **next**
+- [x] M7 model adapter (sync, streaming, eval cache) + answer probe on Ollama Qwen2.5-7B / Llama-3.1-8B (first 10-item numbers: reasoning freeze and check F confirmed; brevity instructions found unprotected)
+- [ ] M8 library call, proxy, CLI, dashboard ← **next**
 - [ ] Pilot comparison vs LLMLingua-2 (go / no-go)
 - [ ] M4 learned policy
-- [ ] M7, M8
+- [ ] M8
 - [ ] Evaluation harness, baselines, ablations, statistics
 - [ ] Paper

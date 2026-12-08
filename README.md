@@ -20,10 +20,10 @@ This is a final-year research project. [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_P
 | M4 Learned removal policy (REINFORCE) | `aspo/policy.py`, `training/` | ⏳ after the pilot |
 | M5 Normalize + validate-and-stop removal loop | `aspo/optimizers.py` | ✅ |
 | M6 Validator: H ∧ Q ∧ F ∧ cos ≥ τ(C) ∧ NLI | `aspo/validator.py` | ✅ |
-| M7 Model adapter (LiteLLM) | `aspo/adapters.py` | ⏳ **next** |
-| M8 Library call, OpenAI-compatible proxy, CLI, dashboard | `aspo/pipeline.py`, `server.py` | ⏳ |
+| M7 Model adapter (LiteLLM): call any model, streaming, cache | `aspo/adapters.py` | ✅ |
+| M8 Library call, OpenAI-compatible proxy, CLI, dashboard | `aspo/pipeline.py`, `server.py` | ⏳ **next** |
 
-`optimize_prompt()` (M5) already runs the whole chain: intake, segmenter, analyzer, normalize, scorer, validator, final check. M7 (sending the prompt to a model) and M8 (proxy, CLI, dashboard) are still to come.
+`optimize_prompt()` (M5) already runs the whole chain: intake, segmenter, analyzer, normalize, scorer, validator, final check. M7 sends the original or compressed prompt to the target model. M8 (one library call, proxy, CLI, dashboard) is still to come.
 
 ## Setup
 
@@ -226,6 +226,46 @@ Other entry points:
 - Every check can be switched off for ablations.
 - Measured speed (RTX 4050, warm): H and Q < 0.1 ms, S ≈ 40–50 ms per step, N ≈ 100 ms per changed instruction segment. Loading the models the first time takes ≈2 s (MiniLM) and ≈10 s (DeBERTa).
 
+### M7 Model adapter
+
+```python
+from aspo.adapters import ModelAdapter, AdapterConfig
+llm = ModelAdapter("ollama/qwen2.5:7b")          # or "gpt-4o-mini", "anthropic/…" (LiteLLM names)
+c = llm.complete(result.output, max_tokens=64)   # a string or chat messages
+c.text, c.prompt_tokens, c.counted_prompt_tokens, c.latency, c.cost
+for chunk in (s := llm.stream("Hi")): ...        # provider chunks, unchanged; then s.completion
+```
+
+- The same model string drives M0, so T_M, prices and the context window always belong to the model actually called. A prompt that doesn't fit raises `ContextWindowError` before any call.
+- `Completion.token_overhead` = the provider's prompt-token count − our count (chat-template tokens). `truncated` flags a provider count clearly below ours.
+- Ollama models are called through `ollama_chat/` with `num_ctx` sized to the prompt; otherwise Ollama silently cuts long prompts.
+- Retries with backoff on rate limits and timeouts. API keys come from the environment or `.env` and are never logged.
+- **Cache:** off by default (nothing is stored). `AdapterConfig(cache_path=...)` caches temperature-0 responses in SQLite; the eval scripts always use `results/cache/responses.sqlite`.
+- Synchronous only for now; async comes with the M8 proxy.
+
+**Answer probe** (`python -m eval.answer_probe -m ollama/qwen2.5:7b [gsm8k hotpotqa longbench] [--n 10] [-v]`): sends the original and the compressed prompts of the cached samples to the model and scores GSM8K exact match and HotpotQA / LongBench F1, plus "gold contained" (the answer occurs in the reply). Results go to `results/answer_probe_<model>.json`.
+
+First numbers (10 items per dataset, so indicative only):
+
+| Model | Dataset | Config | TR | quality P → P′ | +/− items | gold contained P → P′ | reply words P → P′ |
+|---|---|---|---|---|---|---|---|
+| Qwen2.5-7B | HotpotQA (F1) | default | 22.1% | 42.4 → 11.4 | 0/8 | 90 → 80% | 12 → 26 |
+| | | no check F | 26.4% | 42.4 → 10.8 | 0/8 | 90 → 80% | 12 → 26 |
+| | LongBench (F1) | default | 32.4% | 44.9 → 34.7 | 4/3 | 30 → 0% | 17 → 14 |
+| | | no check F | 35.4% | 44.9 → 34.6 | 1/6 | 30 → 0% | 17 → 15 |
+| | GSM8K (EM) | **default** | **48.5%** | **100 → 100** | 0/0 | | |
+| | | no reasoning freeze | 48.8% | 100 → **70** | 0/3 | | |
+| | | exemplars kept | 0.9% | 100 → 100 | 0/0 | | |
+| Llama-3.1-8B | HotpotQA (F1) | default | 23.6% | 73.3 → 26.0 | 2/7 | 80 → 100% | 2 → 17 |
+| | | no check F | 28.2% | 73.3 → 23.1 | 1/7 | 80 → 90% | 2 → 18 |
+| | LongBench (F1) | **default** | 32.8% | 55.8 → **46.1** | 2/4 | 30 → 10% | 11 → 11 |
+| | | no check F | 35.5% | 55.8 → **33.7** | 1/6 | 30 → 0% | 11 → 10 |
+| | GSM8K (EM) | default | 52.5% | 70 → 80 | 1/0 | | |
+| | | no reasoning freeze | 52.8% | 70 → 80 | 3/2 | | |
+| | | exemplars kept | 0.9% | 70 → 80 | 1/0 | | |
+
+What they show: the reasoning freeze matters (Qwen GSM8K 100% vs 70% without it); compressed few-shot examples cost nothing here; check F protects LongBench answers (Llama F1 −9.7 vs −22.1 points without it). The HotpotQA F1 drop is a known defect: "Give a short answer." is compressed to "short", so the models answer in full sentences. The right answer is still in the reply (80 → 100% contained for Llama), but F1 punishes the length. See BACKLOG M1.
+
 ## Repository layout
 
 ```
@@ -237,14 +277,16 @@ aspo/
   scorer.py                     M3
   optimizers.py                 M5 (normalize + removal loop, CLI)
   validator.py                  M6
+  adapters.py                   M7 (LiteLLM calls, streaming, response cache)
   __main__.py                   segmenter CLI (becomes the main CLI in M8)
 eval/nli_probe.py               NLI threshold experiment (M6 decision)
 eval/loop_probe.py              loop configurations vs answer-fact retention (M5 decisions)
 eval/datasets.py                HotpotQA / LongBench / GSM8K samples (cached in data/)
 eval/real_probe.py              the loop on real benchmark prompts (pre-M7 check)
+eval/answer_probe.py            original vs compressed answers from a real model (M7)
 data/                           the cached samples (raw downloads in data/raw/, git-ignored)
 examples/                       rag_prompt.txt, chat.json
-tests/                          one test file per module (452 tests; `slow` = real models)
+tests/                          one test file per module (478 tests; `slow` = real models)
 IMPLEMENTATION_PLAN.md          design, formulas, progress log (source of truth)
 PROJECT_OVERVIEW.md             plain-language explanation of the project
 BACKLOG.md                      open work and limitations per module
