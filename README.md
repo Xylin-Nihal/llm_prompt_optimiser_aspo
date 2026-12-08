@@ -107,7 +107,7 @@ savings(prompt, sp.to_text(candidate), model)   # M0: tokens before/after, reduc
 
 - **Input:** a prompt string, or OpenAI-style chat `messages`.
 - **Roles (11):** `system, instruction, context, example, question, format, code, data, history, tool_output, other`. They are decided by explicit structure (code fences, tags, headers, `Label:` lines), then few-shot patterns, then content rules, then position.
-- **Protected span kinds (13):** `code, url, email, path, placeholder, quoted, date, number, entity, negation, constraint, format, interrogative`. `interrogative` (question phrases such as "how much", "which", "when", or the "Is" of a yes/no question) is detected in QUESTION segments only.
+- **Protected span kinds (13):** `code, url, email, path, placeholder, quoted, date, number, entity, negation, constraint, format, interrogative`. `interrogative` (question phrases such as "how much", "which", "when", or the "Is" of a yes/no question) is detected in QUESTION segments only. `format` also covers brevity instructions ("Give a short answer.", "Answer briefly.", "Only give me the answer and nothing else."), added after the M7 answer probe.
 - **Two tiers:**
   - **Hard** spans are never removed. They are NEGATION, CONSTRAINT, FORMAT, CODE, PLACEHOLDER and INTERROGATIVE spans anywhere, plus every span inside SYSTEM, INSTRUCTION, QUESTION, FORMAT, OTHER or CODE segments.
   - **Soft** spans are numbers, dates, entities, URLs, emails, paths and quotes inside context-like segments. Each soft span can only be removed whole, as one atomic unit.
@@ -264,7 +264,7 @@ First numbers (10 items per dataset, so indicative only):
 | | | no reasoning freeze | 52.8% | 70 → 80 | 3/2 | | |
 | | | exemplars kept | 0.9% | 70 → 80 | 1/0 | | |
 
-What they show: the reasoning freeze matters (Qwen GSM8K 100% vs 70% without it); compressed few-shot examples cost nothing here; check F protects LongBench answers (Llama F1 −9.7 vs −22.1 points without it). The HotpotQA F1 drop is a known defect: "Give a short answer." is compressed to "short", so the models answer in full sentences. The right answer is still in the reply (80 → 100% contained for Llama), but F1 punishes the length. See BACKLOG M1.
+What they show: the reasoning freeze matters (Qwen GSM8K 100% vs 70% without it); compressed few-shot examples cost nothing here; check F protects LongBench answers (Llama F1 −9.7 vs −22.1 points without it). The HotpotQA F1 drop came from a defect, since fixed: "Give a short answer." was compressed to "short", so the models answered in full sentences. The right answer was still in the reply (80 → 100% contained for Llama), but F1 punishes the length. Brevity instructions are now protected FORMAT spans (see M1 above).
 
 ## Repository layout
 
@@ -286,7 +286,7 @@ eval/real_probe.py              the loop on real benchmark prompts (pre-M7 check
 eval/answer_probe.py            original vs compressed answers from a real model (M7)
 data/                           the cached samples (raw downloads in data/raw/, git-ignored)
 examples/                       rag_prompt.txt, chat.json
-tests/                          one test file per module (478 tests; `slow` = real models)
+tests/                          one test file per module (489 tests; `slow` = real models)
 IMPLEMENTATION_PLAN.md          design, formulas, progress log (source of truth)
 PROJECT_OVERVIEW.md             plain-language explanation of the project
 BACKLOG.md                      open work and limitations per module

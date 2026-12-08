@@ -92,23 +92,26 @@ def score(dataset: str, pred: str, answers: list[str]) -> float:
 
 
 # ---------------------------------------------------------------- compression cache
+_DONE: set[str] = set()      # keys recompressed in this run (--fresh)
+
 def _compress(model, dataset, name, ocfg, vcfg, items, fresh, validator_cache):
     from aspo.optimizers import OptimizerConfig, optimize_prompt
     from aspo.validator import Validator, ValidatorConfig
 
     path = RESULTS / "cache" / f"compressed_{dataset}.json"
-    store = {} if fresh or not path.exists() else json.loads(path.read_text(encoding="utf-8"))
+    store = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     key_cfg = repr(sorted((k, sorted(map(str, v)) if isinstance(v, frozenset) else v)
                           for k, v in {**ocfg, **{f"v.{k}": v for k, v in vcfg.items()}}.items()))
     vkey = repr(sorted(vcfg.items()))
     out = []
     for it in items:
         k = f"{model}|{name}|{key_cfg}|{it['id']}"
-        if k not in store:
+        if k not in store or (fresh and k not in _DONE):
             v = validator_cache.setdefault(vkey, Validator(ValidatorConfig(**vcfg)))
             t = time.perf_counter()
             r = optimize_prompt(it["prompt"], model,
                                 validator=v, config=OptimizerConfig(**ocfg))
+            _DONE.add(k)
             store[k] = {"output": r.output, "tr": r.token_reduction, "stop": r.stop_reason,
                         "t_aspo": time.perf_counter() - t}
             path.parent.mkdir(parents=True, exist_ok=True)

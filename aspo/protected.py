@@ -109,7 +109,15 @@ _FORMAT = re.compile(
     rf"respond\s+(?:with|in|only|using)|reply\s+(?:with|in|only)|answer\s+(?:with|in|only)|"
     rf"return\s+(?:only|just)|output\s+(?:only|as|in|format)|in\s+the\s+form\s+of|template|"
     rf"(?:\d+|{SMALL_NUMBER_WORDS})[\s-]+(?:words?|sentences?|paragraphs?|bullets?|"
-    rf"points?|lines?|items?|characters?|words?\s+or\s+less))\b",
+    rf"points?|lines?|items?|characters?|words?\s+or\s+less)"
+    # brevity / answer-only instructions (2026-12-08: "Give a short answer." was cut to "short")
+    rf"|(?:short|brief|concise|succinct|terse|one-word|single-word)\s+"
+    rf"(?:answers?|responses?|repl(?:y|ies)|summary|phrase|sentences?|explanations?)"
+    rf"|briefly|concisely|succinctly|tersely|in\s+brief"
+    rf"|keep\s+(?:it|this|them|your\s+\w+|the\s+\w+)\s+(?:short|brief|concise)"
+    rf"|(?:a\s+(?:single|few)|few)\s+words?"
+    rf"|(?:just|only)\s+(?:give\s+(?:me\s+)?|output\s+|return\s+|state\s+|write\s+|provide\s+)?"
+    rf"(?:the\s+)?(?:final\s+)?answer|nothing\s+else)\b",
     re.IGNORECASE,
 )
 _CLAUSE_BOUNDARY = re.compile(r"[.!?](?=[\s\"')\]]|$)|[;\n]")

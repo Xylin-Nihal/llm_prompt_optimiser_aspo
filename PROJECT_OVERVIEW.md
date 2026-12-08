@@ -551,7 +551,7 @@ Three seeds for any sampling. 95% bootstrap confidence intervals. Paired bootstr
 - [x] Plan decisions: formula numbering, word-level removal, one-shot REINFORCE, reward gate, soft spans as atomic units, hard-tier reading, checkpoint and compute
 - [x] M5 decisions: query-aware IDF, stop on a single failure (skip optional), question words protected
 - [x] 2026-12-08 decisions: stop confirmed; short questions frozen, long ones keep question phrases; reasoning (math) questions frozen at any length; validator check F; section labels kept; real-data probe (HotpotQA, LongBench, GSM8K)
-- [x] M7 model adapter (sync, streaming, eval cache) + answer probe on Ollama Qwen2.5-7B / Llama-3.1-8B (first 10-item numbers: reasoning freeze and check F confirmed; brevity instructions found unprotected)
+- [x] M7 model adapter (sync, streaming, eval cache) + answer probe on Ollama Qwen2.5-7B / Llama-3.1-8B (first 10-item numbers: reasoning freeze and check F confirmed; brevity instructions found unprotected, now FORMAT spans)
 - [ ] M8 library call, proxy, CLI, dashboard ← **next**
 - [ ] Pilot comparison vs LLMLingua-2 (go / no-go)
 - [ ] M4 learned policy

@@ -98,3 +98,34 @@ def test_entities_skip_sentence_initial_verbs_and_stopwords():
 
 def test_no_spans_in_plain_text():
     assert spans("hello there, how are you doing today", ) == []
+
+
+# ---------------------------------------------------------------- brevity cues (2026-12-08)
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("text", [
+    "Give a short answer.",
+    "Answer briefly.",
+    "Keep it concise.",
+    "Respond in a few words.",
+    "Reply with a single word.",
+    "Only give me the answer and nothing else.",
+    "Just the final answer.",
+    "Write a brief summary.",
+])
+def test_brevity_instructions_are_format_spans(text):
+    assert spans(text, SpanKind.FORMAT) == [text]
+
+
+def test_brevity_cue_covers_its_sentence_only():
+    text = "Answer the question using the paragraphs below. Give a short answer."
+    assert spans(text, SpanKind.FORMAT) == ["Give a short answer."]
+
+
+@pytest.mark.parametrize("text", [
+    "The short story was published in 1902.",       # "short" without an answer noun
+    "He answered the phone.",
+])
+def test_no_false_brevity_cue(text):
+    assert spans(text, SpanKind.FORMAT) == []
