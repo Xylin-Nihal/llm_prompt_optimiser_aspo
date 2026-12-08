@@ -13,9 +13,9 @@ How to read this file:
 
 Tick the boxes as items are done, and add new items as modules are built.
 
-*Last updated: 2026-11-30 · built: M0, M1 (incl. tiers + intake), M2 v1, M3 pilot scorer, M6 (incl. NLI decision) · next: M5 normalize + removal loop · tests: 381 passing*
+*Last updated: 2026-12-03 · built: M0, M1 (incl. tiers + intake), M2 v1, M3 pilot scorer, M5 normalize + loop, M6 (incl. NLI decision) · next: M7 adapter · tests: 427 passing*
 
-**MVP progress:** M0 ✅ · M1 ✅ · M2 ✅ v1 · M3 ✅ · M4 (not needed for the MVP) · M5 ⏳ · M6 ✅ · M7 ⏳ · M8 ⏳
+**MVP progress:** M0 ✅ · M1 ✅ · M2 ✅ v1 · M3 ✅ · M4 (not needed for the MVP) · M5 ✅ · M6 ✅ · M7 ⏳ · M8 ⏳
 
 ---
 
@@ -73,7 +73,7 @@ Tick the boxes as items are done, and add new items as modules are built.
 **Open work**
 
 - [x] Length factor in T_M tokens (done 2026-11-25, `AnalyzerConfig.target_model`).
-- [ ] **[MVP]** Pass the target model from the pipeline, so that the analyzer always uses token length in practice.
+- [x] Pass the target model from the pipeline (done 2026-12-02: `optimize_prompt()` builds the analyzer with `target_model=model`; chat prompts are counted per source).
 - [ ] **[post-MVP]** Prototype-embedding scorer, formula (2b):
   - 5–10 prototype prompts per task, embedded with `all-MiniLM-L6-v2`;
   - the cosine to each task centroid is added to the rule logits;
@@ -98,13 +98,14 @@ Built 2026-11-27: `IDFScorer` (formula 1a), `DriftScorer` (formulas 1 and 1b, se
 - [x] Both variants (IDF and leave-one-out drift) implemented, plus a random baseline.
 - [x] **Default scorer: IDF** (decided 2026-11-30). `make_scorer(name=None)` returns `IDFScorer()`; `make_scorer("drift" | "drift-word" | "random")` builds the others, which stay for the pilot comparison, baselines and ablations. The M5 loop will take a `scorer=` argument and fall back to the default.
 - [ ] **[paper]** Compare IDF vs drift-sentence vs drift-word vs random inside the loop (compression at equal validator pass, and answer quality). This is the "pilot loop without the learned policy" baseline.
-- [ ] **[post-MVP]** Tune α (0.5) and the function-word weight φ (0.3) on the validation split.
+- [ ] **[post-MVP]** Tune α (0.5), φ (0.3), β, γ and σ (1.0 each) on the validation split.
 - [ ] **[post-MVP]** Speed up drift: score only the sentences that changed since the last step, or move the vector maths to numpy/torch (the per-candidate mean is pure Python today).
 
 **Limitations**
 
 - IDF is computed inside the prompt only (no corpus statistics). On a short prompt most words occur once, so the function-word list decides the order; a topic word repeated in many sentences scores low and may be removed early (the validator has to catch it).
 - The function-word list and the sentence splitter (break after `.` `!` `?` + space, and at newlines) are English-only.
+- **IDF removed question-relevant facts** (found 2026-12-02): in-prompt IDF scores repeated words low, and words shared by the question and the context repeat by definition. **Fixed 2026-12-03** with the query term (β), the sentence term (γ) and the fact weight (σ). Still lexical: "YoY" does not match "year over year"; only drift's embedding relevance links them.
 - Drift-word embeds single words with MiniLM, so its relevance term is weak; it is also slow (≈1.5–2.8 s per step on ~1,000 words).
 - Each drift term is scaled by its maximum over the candidates (x / max x). This departs from the plain formula (1), and is stated as such in §6 of the plan.
 - Section labels ("Context:", "Question:") are ordinary words, so they can be ranked low and removed (see M1 open work).
@@ -128,17 +129,30 @@ Built 2026-11-27: `IDFScorer` (formula 1a), `DriftScorer` (formulas 1 and 1b, se
 
 ---
 
-## M5 — Normalize and removal loop `aspo/optimizers.py` ⏳
+## M5 — Normalize and removal loop `aspo/optimizers.py` ✅
 
-**MVP scope:** normalize (whitespace, filler phrases, JSON minify), plus the loop with the M3 scorer: remove the k lowest-scored words, validate with f = 1, restore and stop on the first failure.
+Built 2026-12-02: `normalize()` (M5.1) and `optimize_prompt()` (M5.2) with backoff, P0 validation and fallback, the T_min gate, `frozen_roles`, `target_reduction`, fixed k or 5% batches, f > 1, a final check with fallback to the original, a full report and a CLI.
 
-**Open work after the MVP version**
+**Open work**
 
+- [x] **Single-unit failure: stop (default), skip optional** (decided 2026-12-03 with `eval/loop_probe.py`). Skip was tried as asked: it always traded answer facts for compression (best: 83–90% facts kept, 50–62% of prompts complete), because the validator cannot see a lost fact. Kept as `on_unit_failure="skip"`, `max_skips=3`.
+- [x] **IDF fixed: query-aware + fact weight** (2026-12-03). Facts kept 67% → 87.5%, complete prompts 38% → 75%, TR 34% → 36%. Formula (1a) revised in the plan.
+- [x] **Question words are never removed** (`protect_roles={QUESTION}`, 2026-12-03): NLI cannot judge question edits. Alternative for later: protect only the interrogative phrase ("how much", "which") as a hard span in M1, to compress long questions too.
+- [ ] **[paper]** Grow `eval/loop_probe.py` (8 prompts written by us) into a proper set from the evaluation datasets, and re-run the table on the validation split. Report fact retention next to TR.
+- [ ] **[post-MVP]** Multi-word answers can lose an inner word ("three times a day" → "three times day"). Options: treat frequency/duration phrases as soft spans in M1, or score n-grams that occur in the query's answer sentence together.
 - [ ] **[paper]** Batch-size sweep k ∈ {1, 4, 16, 64} and the 5% default. Validator-frequency sweep f ∈ {1, 2, 4, 8}.
-- [ ] **[paper]** Measure how often a later step would have passed after the first failure (the stop-point assumption, formula (11)).
-- [ ] **[post-MVP]** Optional lexical rewrite (M5.3), as a separate ablation.
+- [ ] **[paper]** Measure how often a later step would have passed after the first failure (the stop-point assumption, formula (11)), with and without backoff.
+- [ ] **[paper]** Measure how often normalize falls back (full → whitespace → none) and what the filler list alone saves.
+- [ ] **[post-MVP]** Extend the filler list from real prompts (LMSYS / ShareGPT), and add a "safe" preset (normalize only) for non-English prompts (see M1).
+- [ ] **[post-MVP]** Optional lexical rewrite (M5.3), as a separate ablation. It must also respect structure markers.
 
-**Limitation to state:** the stop-point assumption is not guaranteed.
+**Limitations**
+
+- The stop-point assumption is not guaranteed; backoff reduces its cost but does not remove it.
+- Filler removal is English-only and regex-based. Removing "Could you" leaves the question mark ("Summarize the report?"), which is harmless for LLMs.
+- Whitespace is not normalized inside DATA segments (CSV/TSV and aligned tables depend on it), except by JSON minify. YAML and Python are never touched.
+- Token counts in the report are text-only (no chat-template overhead), as everywhere else.
+- Cold start (model loading, the Hugging Face hub check, `import litellm`) can take tens of seconds. The proxy must load once at start-up; `HF_HUB_OFFLINE=1` avoids the hub check.
 
 ---
 
@@ -155,6 +169,7 @@ Built 2026-11-27: `IDFScorer` (formula 1a), `DriftScorer` (formulas 1 and 1b, se
 **Limitations**
 
 - The validator is a proxy for answer quality, not a guarantee.
+- **Found in the M5 loop (2026-12-02):** at τ(C) = 0.86, S passed a candidate that had lost the two figures the question asks about (cos 0.95), and N (threshold 0.05) passed "How much did Services contribute …" → "How Services contribute …" (0.12). Question segments were not in the 48-pair NLI probe; extend the probe with question edits and fact deletions.
 - DeBERTa-small's entailment probabilities are poorly calibrated on imperatives: a harmless deletion can score 0.01. The low threshold (0.05) works because meaning-losing deletions score near 0.000, but about 1 in 8 harmless instruction edits is still rejected (conservative).
 - DeBERTa reads at most 512 tokens, so a very long instruction segment is only partly checked.
 - H checks that each hard span appears verbatim and in order inside its segment. It does not check that the hard span still sits next to the same words.

@@ -163,7 +163,7 @@ def test_idf_function_words_go_first(sp):
 
 def test_idf_repeated_word_scores_lower_than_unique():
     sp2 = segment("Context:\nCats sleep a lot. Cats eat fish. Cats purr loudly at night.", NO_SPACY)
-    s = IDFScorer().score(sp2)
+    s = IDFScorer(soft_weight=0).score(sp2)          # pure (1a): no fact boost
     units = removal_units(sp2)
     by_text = {}
     for ref, u in units.items():
@@ -282,3 +282,53 @@ def test_markdown_markers_are_never_ranked():
     sp2 = segment("### Context\nApple sells phones.\n\n### Question\n- What does Apple sell?", NO_SPACY)
     texts = [x.unit.text for x in rank(IDFScorer(), sp2)]
     assert "###" not in texts and "-" not in texts
+
+
+# ---------------------------------------------------------------- query-aware IDF (2026-12-03)
+QA = ("Context:\nServices revenue reached $24.97 billion. Wearables were flat. "
+      "Services also grew in Europe. The board met on Tuesday.\n\n"
+      "Question: How much did Services earn?")
+
+
+def _scores_by_text(sc, prompt):
+    sp2 = segment(prompt, NO_SPACY)
+    s = sc.score(sp2)
+    out = {}
+    for ref, u in removal_units(sp2).items():
+        out.setdefault(u.text.strip(".?"), []).append(s[ref])
+    return out
+
+
+def test_query_words_are_kept_longer():
+    plain = _scores_by_text(IDFScorer(query_weight=0, sentence_weight=0, soft_weight=0), QA)
+    aware = _scores_by_text(IDFScorer(sentence_weight=0, soft_weight=0), QA)
+    # "Services" repeats, so plain IDF ranks it below the one-off "Wearables" ...
+    assert min(plain["Services"]) < min(plain["Wearables"])
+    # ... the query boost (β) reverses that
+    assert min(aware["Services"]) > min(aware["Wearables"])
+
+
+def test_sentences_sharing_query_words_are_kept_longer():
+    sc = IDFScorer(query_weight=0, soft_weight=0)
+    s = _scores_by_text(sc, QA)
+    assert min(s["reached"]) > max(s["met"])          # ρ: the "Services" sentence vs the board one
+
+
+def test_soft_spans_get_the_fact_weight():
+    sp2 = segment(QA, NO_SPACY)
+    units = removal_units(sp2)
+    soft = next(r for r, u in units.items() if u.is_soft_span)
+    a = IDFScorer(soft_weight=0).score(sp2)[soft]
+    b = IDFScorer(soft_weight=1).score(sp2)[soft]
+    assert b == pytest.approx(2 * a)
+
+
+def test_no_query_means_no_boost():
+    p = "Context:\nCats sleep a lot. Cats eat fish."
+    assert IDFScorer(soft_weight=0).score(segment(p, NO_SPACY)) == \
+        IDFScorer(query_weight=0, sentence_weight=0, soft_weight=0).score(segment(p, NO_SPACY))
+
+
+def test_drift_orders_words_with_plain_idf():
+    sc = DriftScorer(fake_validator())
+    assert sc.idf.query_weight == 0 and sc.idf.sentence_weight == 0

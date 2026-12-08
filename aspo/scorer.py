@@ -108,6 +108,15 @@ def _norm(word: str) -> str:
     return _EDGE_PUNCT.sub("", word.lower())
 
 
+def _content(word: str) -> bool:
+    w = _norm(word)
+    return len(w) > 1 and w not in FUNCTION_WORDS and not w.isdigit()
+
+
+def _stem(word: str) -> str:
+    return _norm(word)[:5]
+
+
 def _sentences(text: str) -> list[tuple[int, int]]:
     """(start, end) of each sentence: breaks after . ! ? + whitespace, and at newlines."""
     bounds, cursor = [], 0
@@ -136,17 +145,38 @@ def _cos(a, b) -> float:
 
 # =========================================================================== IDF scorer
 class IDFScorer:
-    """Formula (1a): I_idf(u) = mean_{w ∈ u} idf(w)·φ(w), where
+    """Formula (1a), query-aware (revised 2026-12-02):
 
-    idf(w) = ln((1 + N) / (1 + df(w))) + 1 over the N sentences of the *current*
-    prompt, and φ(w) = ``function_weight`` for function words, else 1. Punctuation-only
-    tokens ("###", "-") are not damped, so Markdown structure is not removed first. Words repeated across many sentences, and function words, score
-    low and go first. No models; about a millisecond for a 1,000-word prompt."""
+        I_idf(u) = mean_{w ∈ u} [ idf(w)·φ(w)·(1 + β·q(w)) ] · (1 + γ·ρ(s(u)))
+
+    * idf(w) = ln((1 + N) / (1 + df(w))) + 1 over the N sentences of the *current*
+      prompt: words repeated across many sentences score low.
+    * φ(w) = ``function_weight`` (0.3) for function words, else 1. Punctuation-only
+      tokens ("###", "-") are not damped.
+    * q(w) = 1 if w is a content word of the query (the original QUESTION and
+      INSTRUCTION text), else 0; β = ``query_weight`` (1.0). Without it, in-prompt IDF
+      removes exactly the words the question shares with the context, because those
+      words repeat (found in the M5 loop, 2026-12-02).
+    * ρ(s) = share of the query's content words that occur in the sentence s holding
+      u; γ = ``sentence_weight`` (1.0). Keeps the facts next to query words (such as
+      "$24.97 billion" in the "Services revenue …" sentence).
+    * Soft-span units (numbers, names, dates in documents) are multiplied by
+      1 + σ, σ = ``soft_weight`` (1.0), so facts go after ordinary words.
+    * Words match on a crude stem (first 5 letters), so "service" ~ "services".
+    β = γ = σ = 0 gives the plain formula (1a). Defaults chosen with
+    eval/loop_probe.py (2026-12-03): facts kept 67% → 87.5%, prompts keeping every
+    needed fact 38% → 75%, at the same or better compression. No models."""
 
     name = "idf"
 
-    def __init__(self, function_weight: float = 0.3):
+    def __init__(self, function_weight: float = 0.3, query_weight: float = 1.0,
+                 sentence_weight: float = 1.0, soft_weight: float = 1.0,
+                 query_roles: frozenset[SegmentRole] = frozenset({R.QUESTION, R.INSTRUCTION})):
         self.function_weight = function_weight
+        self.query_weight = query_weight
+        self.sentence_weight = sentence_weight
+        self.soft_weight = soft_weight
+        self.query_roles = query_roles
 
     def idf(self, texts: list[str]) -> tuple[dict[str, float], float]:
         """idf per normalised word over the sentences of ``texts``, and the idf of an
@@ -165,16 +195,39 @@ class IDFScorer:
         phi = self.function_weight if w in FUNCTION_WORDS else 1.0
         return idf.get(w, unseen) * phi
 
+    def query_words(self, sp: SegmentedPrompt) -> set[str]:
+        """Stemmed content words of the query segments (original text)."""
+        return {_stem(w) for s in sp.segments if s.role in self.query_roles
+                for w in s.text.split() if _content(w)}
+
     def score(self, sp: SegmentedPrompt,
               removed: frozenset[UnitRef] = frozenset()) -> dict[UnitRef, float]:
         units = removal_units(sp)
         idf, unseen = self.idf(_current_texts(sp, removed, units))
+        beta, gamma = self.query_weight, self.sentence_weight
+        q = self.query_words(sp) if (beta or gamma) else set()
+        rho: dict[tuple[int, int], float] = {}         # (segment id, sentence start) -> ρ
+        bounds: dict[int, list[tuple[int, int]]] = {}
+        if q and gamma:
+            for seg in sp.segments:
+                bounds[seg.id] = _sentences(seg.text)
+                for a, b in bounds[seg.id]:
+                    found = {_stem(w) for w in seg.text[a:b].split() if _content(w)} & q
+                    rho[(seg.id, a)] = len(found) / len(q)
         out = {}
         for ref, u in units.items():
             if ref in removed:
                 continue
             ws = u.text.split()
-            out[ref] = sum(self.word_weight(w, idf, unseen) for w in ws) / len(ws)
+            base = sum(self.word_weight(w, idf, unseen)
+                       * (1 + beta * (bool(q) and _content(w) and _stem(w) in q))
+                       for w in ws) / len(ws)
+            if bounds:
+                a = next((a for a, b in bounds[ref[0]] if a <= u.start < b), None)
+                base *= 1 + gamma * rho.get((ref[0], a), 0.0)
+            if u.is_soft_span:                       # a fact (number, name, date …): later
+                base *= 1 + self.soft_weight
+            out[ref] = base
         return out
 
 
@@ -211,7 +264,7 @@ class DriftScorer:
         self.validator = validator
         self.alpha = alpha
         self.granularity = granularity
-        self.idf = idf or IDFScorer()
+        self.idf = idf or IDFScorer(query_weight=0.0, sentence_weight=0.0)   # (1b) uses plain (1a)
         self.query_roles = query_roles
         self.name = f"drift-{granularity}"
 

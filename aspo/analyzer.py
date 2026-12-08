@@ -194,7 +194,7 @@ class IntentAnalyzer:
             tech_chars += sum(len(s.text) for s in sp.by_role(R.CODE))
         roles_used = {s.role for s in sp.segments}
         if cfg.target_model:   # T_M(P): length as the target model sees it
-            total_tokens = count_tokens(sp.to_text(), cfg.target_model)
+            total_tokens = sum(count_tokens(t, cfg.target_model) for t in sp.reconstruct_sources())
             length = math.log1p(total_tokens) / math.log1p(cfg.long_prompt_tokens)
         else:                  # no model known: fall back to words
             total_tokens = None

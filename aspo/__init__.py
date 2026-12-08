@@ -2,6 +2,7 @@
 
 from .analyzer import AnalyzerConfig, IntentAnalyzer, analyze
 from .intake import EmptyPromptError, IntakeResult, check_intake
+from .optimizers import OptimizeResult, OptimizerConfig, normalize, optimize_prompt
 from .protected import detect_protected_spans
 from .scorer import (DEFAULT_SCORER, DriftScorer, IDFScorer, RandomScorer, ScoredUnit, apply_removals,
                      make_scorer, rank, removal_units)
@@ -30,6 +31,10 @@ from .types import (
 from .validator import CheckResult, ValidationResult, Validator, ValidatorConfig, tau
 
 __all__ = [
+    "optimize_prompt",
+    "OptimizerConfig",
+    "OptimizeResult",
+    "normalize",
     "IDFScorer",
     "make_scorer",
     "DEFAULT_SCORER",

@@ -18,12 +18,12 @@ This is a final-year research project. [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_P
 | M2 Intent & complexity analyzer: task type, complexity C | `aspo/analyzer.py` | ✅ v1 (rule-based) |
 | M3 Pilot removal scorer: IDF, leave-one-out drift, random | `aspo/scorer.py` | ✅ |
 | M4 Learned removal policy (REINFORCE) | `aspo/policy.py`, `training/` | ⏳ after the pilot |
-| M5 Normalize + validate-and-stop removal loop | `aspo/optimizers.py` | ⏳ **next** |
+| M5 Normalize + validate-and-stop removal loop | `aspo/optimizers.py` | ✅ |
 | M6 Validator: H ∧ Q ∧ cos ≥ τ(C) ∧ NLI | `aspo/validator.py` | ✅ |
-| M7 Model adapter (LiteLLM) | `aspo/adapters.py` | ⏳ |
+| M7 Model adapter (LiteLLM) | `aspo/adapters.py` | ⏳ **next** |
 | M8 Library call, OpenAI-compatible proxy, CLI, dashboard | `aspo/pipeline.py`, `server.py` | ⏳ |
 
-There is no single `optimize()` call yet. The loop (M5) and the pipeline (M8) will connect the modules. Today each module can be used, and tested, on its own.
+`optimize_prompt()` (M5) already runs the whole chain: intake, segmenter, analyzer, normalize, scorer, validator, final check. M7 (sending the prompt to a model) and M8 (proxy, CLI, dashboard) are still to come.
 
 ## Setup
 
@@ -38,6 +38,8 @@ pytest -m "not slow"                   # fast tests, fake models
 pytest                                 # everything, including the tests that load the real models
 ```
 
+After the models have been downloaded once, set `HF_HUB_OFFLINE=1`. This stops sentence-transformers from checking the Hugging Face hub on every start, which can add tens of seconds.
+
 | Extra | Installs | Needed for |
 |---|---|---|
 | `tok` | tiktoken, tokenizers | exact token counts (otherwise an approximation, flagged `exact=False`) |
@@ -49,29 +51,45 @@ Llama-3.1 is a gated model on Hugging Face. To get exact Llama counts, accept it
 
 ## Quick tour
 
+One call runs everything:
+
 ```python
-from aspo import (segment, analyze, check_intake, IDFScorer, DriftScorer, rank,
-                  apply_removals, Validator, savings)
+from aspo import optimize_prompt, OptimizerConfig
 
 prompt = open("examples/rag_prompt.txt").read()
-model = "gpt-4o-mini"
+r = optimize_prompt(prompt, "gpt-4o-mini", config=OptimizerConfig(min_tokens=0))
 
+r.output          # the optimized prompt (a messages list if the input was chat messages)
+r.tokens_before, r.tokens_after, r.token_reduction, r.savings["usd_saved"]
+r.stop_reason     # e.g. "validator:nli", "exhausted", "too_short", "target_reached"
+r.steps           # per step: k, words removed, passed / failed check, cos and NLI values
+```
+
+The same from the command line:
+
+```bash
+python -m aspo.optimizers examples/rag_prompt.txt -m gpt-4o-mini --min-tokens 0
+python -m aspo.optimizers examples/chat.json -m gpt-4o-mini -s drift --json
+```
+
+Or step by step, module by module:
+
+```python
+from aspo import (segment, analyze, check_intake, make_scorer, rank,
+                  apply_removals, Validator, savings)
+
+model = "gpt-4o-mini"
 check_intake(prompt, model)           # M1: raises on an empty prompt; optimise=False if over the context window
 sp = segment(prompt)                  # M1: segments, roles, hard/soft spans
 a = analyze(sp)                       # M2: a.task (e.g. rag_qa), a.complexity in [0, 1]
 
-ranked = rank(IDFScorer(), sp)        # M3: removable units, least important first
-removed = [u.ref for u in ranked[:8]]
-candidate = apply_removals(sp, removed)   # {segment id: new text}
+ranked = rank(make_scorer(), sp)      # M3: removable units, least important first (IDF by default)
+candidate = apply_removals(sp, [u.ref for u in ranked[:8]])   # {segment id: new text}
 
 v = Validator()                       # M6 (loads MiniLM + DeBERTa lazily, GPU if available)
 result = v.validate(sp, candidate, a) # result.passed, result.failed, per-check values
-new_prompt = sp.to_text(candidate)
-
-savings(prompt, new_prompt, model)    # M0: tokens before/after, reduction, $ saved
+savings(prompt, sp.to_text(candidate), model)   # M0: tokens before/after, reduction, $ saved
 ```
-
-The M5 loop will repeat the last four steps (rank, remove a batch of k units, validate) until a check fails, and then return the last version that passed.
 
 ### M0 Tokenizer layer
 
@@ -111,12 +129,63 @@ Every scorer returns one score per remaining removal unit; a higher score means 
 
 | Scorer | Formula | Cost (≈1,000 words, RTX 4050) |
 |---|---|---|
-| `IDFScorer()` | (1a) in-prompt inverse sentence frequency, with function words damped (φ = 0.3) | ≈10 ms per step, no models |
+| `IDFScorer()` (default) | (1a) in-prompt inverse sentence frequency; function words damped (φ = 0.3); words and sentences that share words with the question kept longer (β, γ); facts kept longer (σ) | ≈10 ms per step, no models |
 | `DriftScorer(validator)` | (1)/(1b) α·leave-one-out drift + (1−α)·relevance to the question, at sentence level | ≈0.2–0.4 s per step |
 | `DriftScorer(validator, granularity="word")` | exact (1) per unit | ≈1.5–2.8 s per step |
 | `RandomScorer(seed)` | random-removal baseline | negligible |
 
 The loop's state is just the set of removed units (`UnitRef = (segment id, index)`). `apply_removals(sp, removed)` rebuilds the texts from the original, so hard spans can never be damaged.
+
+### M5 Normalize and removal loop
+
+`optimize_prompt(prompt, model, scorer=None, validator=None, config=OptimizerConfig())`:
+
+1. **Gates.**
+   - An empty prompt raises an error.
+   - A prompt longer than the model's context window is returned unchanged, with stop reason `too_long`.
+   - A prompt shorter than `min_tokens` (default 200, formula 8) is also returned unchanged (`too_short`), because the saving isn't worth the overhead.
+2. **Normalize (P → P₀, nothing meaningful removed).** None of these steps ever touch a protected span or a structure marker:
+   - filler phrases are removed from instruction-type text ("Could you please summarize" → "Summarize", "I would like you to …", ", please", "Thanks in advance!");
+   - runs of spaces are collapsed, line-end spaces stripped and blank lines limited to one, with indentation kept;
+   - JSON in DATA segments is minified, but string values stay byte-identical;
+   - CODE is never touched.
+
+   P₀ is validated once. If it fails, only the whitespace edits are kept; if that fails too, the loop starts from the original.
+3. **Removal loop (formulas 10 and 11).** Each step:
+   - ranks the remaining units with the scorer (IDF by default);
+   - removes the lowest k = max(1, ⌈5% of the remaining units⌉);
+   - validates the result against the **original** prompt.
+
+   On a failure it restores the last passing version and halves k (backoff). It stops when even a single unit fails, when nothing removable is left, or when `target_reduction` is reached.
+
+   Question words are never removed (`protect_roles`), because NLI can't tell "How much did Services contribute…" from "How Services contribute…". `on_unit_failure="skip"` makes the loop keep a failing unit and carry on instead of stopping. It compresses more but loses answer facts (see below), so it is off by default.
+4. **Final check.** Hard spans and questions are checked again on the rebuilt output. If that fails, the original prompt is returned.
+
+`OptimizerConfig` doubles as the set of ablation hooks:
+
+| Setting | What it controls |
+|---|---|
+| `scorer` | which M3 scorer ranks the units |
+| `batch_ratio`, `k` | batch size: a share of the remaining units, or a fixed number (the k sweep) |
+| `validate_every` | f, how often the validator runs (the f sweep) |
+| `backoff`, `max_backoffs`, `on_unit_failure`, `max_skips` | what happens after a failure |
+| `min_tokens`, `max_steps`, `target_reduction` | gates and stopping points |
+| `frozen_roles` | roles never touched, e.g. `{SYSTEM}` to keep provider prompt caching |
+| `protect_roles` | roles that are normalized but never lose words (default `{QUESTION}`) |
+| `normalize`, `fillers`, `json_minify`, `validate_normalized` | which normalize steps run, and whether P₀ is validated |
+
+**Measured with `eval/loop_probe.py`** (8 prompts, each with the facts an answer needs; `python -m eval.loop_probe`):
+
+| Config | TR | facts kept | prompts with all facts | validations |
+|---|---|---|---|---|
+| IDF plain, stop | 34.3% | 67.0% | 38% | 15.0 |
+| IDF query-aware, stop | 34.0% | 85.4% | 75% | 14.9 |
+| IDF query-aware, skip (cap 10), τ0 .80 / .85 / .90 | 51.9 / 44.1 / 37.6% | 45.9 / 62.6 / 72.5% | 0 / 12 / 38% | 31–38 |
+| drift, stop | 36.1% | 84.4% | 62% | 17.9 |
+| drift, skip (cap 10), τ0 .80 / .90 | 53.1 / 42.8% | 70.9 / 82.5% | 25 / 62% | 37–40 |
+| random, skip (cap 10) | 52.1% | 51.3% | 0% | 42.1 |
+| IDF query-aware + fact weight, skip (cap 3), τ0 .80 / .85 | 42.1 / 35.6% | 83.2 / 89.5% | 50 / 62% | 25–27 |
+| **IDF query-aware + fact weight, stop (default)** | **36.4%** | **87.5%** | **75%** | **19.1** |
 
 ### M6 Validator
 
@@ -144,11 +213,13 @@ aspo/
   intake.py segmenter.py protected.py   M1
   analyzer.py                   M2
   scorer.py                     M3
+  optimizers.py                 M5 (normalize + removal loop, CLI)
   validator.py                  M6
   __main__.py                   segmenter CLI (becomes the main CLI in M8)
 eval/nli_probe.py               NLI threshold experiment (M6 decision)
+eval/loop_probe.py              loop configurations vs answer-fact retention (M5 decisions)
 examples/                       rag_prompt.txt, chat.json
-tests/                          one test file per module (381 tests; `slow` = real models)
+tests/                          one test file per module (427 tests; `slow` = real models)
 IMPLEMENTATION_PLAN.md          design, formulas, progress log (source of truth)
 PROJECT_OVERVIEW.md             plain-language explanation of the project
 BACKLOG.md                      open work and limitations per module
@@ -159,4 +230,5 @@ BACKLOG.md                      open work and limitations per module
 - Role and span detection are rule-based and English-only. A constraint phrased in an unusual way can be missed, and a missed span is not protected.
 - Token counts for Claude and Gemini are approximations until they are calibrated against the providers' counting endpoints.
 - The validator is a proxy for answer quality, not a guarantee.
+- The validator can't tell when an answer fact is removed. With the default settings, 87.5% of the needed facts survive on the loop probe; multi-word answers can still lose an inner word.
 - See [BACKLOG.md](BACKLOG.md) for the full list, module by module.

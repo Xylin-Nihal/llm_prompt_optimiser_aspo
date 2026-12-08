@@ -44,6 +44,7 @@ ENTITY_STOPWORDS = frozenset(
     All Any Some Many Most Such Both Either Neither One Two Three First Second Third
     Next Finally Example Examples Input Output Answer Question Context Task Instructions
     Hi Hello Hey Thanks Thank Dear Sure Let Make Use Keep Given Based Assume Consider
+    Kindly Basically Actually Just
     """.split()
 )
 

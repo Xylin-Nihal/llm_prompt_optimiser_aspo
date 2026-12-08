@@ -1,6 +1,6 @@
 # TokenWise / ASPO: Project Overview
 
-*Last updated: 2026-11-27. Companion to `IMPLEMENTATION_PLAN.md`. The plan is the source of truth for decisions; this file explains the whole project, every formula and every decision in one place. If the two disagree, the plan wins and this file should be fixed.*
+*Last updated: 2026-12-03. Companion to `IMPLEMENTATION_PLAN.md`. The plan is the source of truth for decisions; this file explains the whole project, every formula and every decision in one place. If the two disagree, the plan wins and this file should be fixed.*
 
 ---
 
@@ -148,7 +148,7 @@ This is done once, before the policy is used at run time.
 | **M2** Intent & Complexity Analyzer | `aspo/analyzer.py` | ✅ v1 2026-11-16 | 10 task types (qa, rag_qa, summarization, code, reasoning, extraction, classification, transformation, creative, chitchat) with probabilities, plus complexity C (formula 2). Length in T_M tokens done (with M0). To add: the prototype term (2b), a 400-prompt labelled evaluation set. |
 | **M3** Pilot scorer | `aspo/scorer.py` | ✅ 2026-11-27 | Three non-learned scorers: IDF (formula 1a), leave-one-out drift + query relevance (formulas 1, 1b; sentence or word level) and random. Proves the loop and validator work before the policy exists, and is a baseline in the ablations. |
 | **M4** Learned policy | `aspo/policy.py`, `training/` | ⏳ | LLMLingua-2-style classifier fine-tuned with one-shot REINFORCE (formulas 12–14). Hard-span words forced to keep. Re-run at every loop step. |
-| **M5** Normalize + removal loop | `aspo/optimizers.py` | ⏳ | M5.1 normalize (whitespace, filler phrases, JSON minify; never Python or YAML). M5.2 the removal loop (formulas 10–11). M5.3 optional lexical rewrite (formula 7), reported as a separate ablation. |
+| **M5** Normalize + removal loop | `aspo/optimizers.py` | ✅ 2026-12-02 | M5.1 normalize (whitespace, filler phrases, JSON minify; never Python or YAML). M5.2 the removal loop (formulas 10–11). M5.3 optional lexical rewrite (formula 7), reported as a separate ablation. |
 | **M6** Validator | `aspo/validator.py` | ✅ 2026-11-27 | Four checks (formula 9) inside the loop, and a final check after it. |
 | **M7** Model adapter | `aspo/adapters.py` | ⏳ | LiteLLM interface to OpenAI, Anthropic, Gemini, Ollama. Passes streaming through. Tells M0 which tokenizer and price apply. |
 | **M8** Delivery | `aspo/pipeline.py`, `server.py`, `dashboard.py`, `aspo/__main__.py` | ⏳ | Library, proxy (adds `X-TokenWise-*` headers), CLI, dashboard. Safeguards: overhead gate, fallback, logging off by default, `prefix_freeze` to keep provider prompt caching working. |
@@ -195,7 +195,7 @@ $$
 - The first term is **leave-one-out drift**: how much the whole prompt's meaning moves if u is deleted. Big drift means u matters.
 - The second term is **relevance to the question**: how close u is to what is being asked (negative cosines count as 0).
 - As built, each term is divided by its maximum over the candidates before mixing, so both lie in [0, 1]; **α = 0.5**.
-- **(1a) IDF variant:** I_idf(u) = mean over the words w of u of idf(w)·φ(w), with idf(w) = ln((1+N)/(1+df(w))) + 1 over the N sentences of the prompt and φ = 0.3 for function words. No models.
+- **(1a) IDF variant (default scorer, query-aware since 2026-12-03):** I_idf(u) = mean over the words w of u of idf(w)·φ(w)·(1 + β·q(w)), times (1 + γ·ρ(s)) and (1 + σ) if u is a soft span. idf(w) = ln((1+N)/(1+df(w))) + 1 over the N sentences of the prompt; φ = 0.3 for function words; q(w) = 1 if w also occurs in the question or instruction; ρ(s) = share of the question's words in u's sentence; β = γ = σ = 1. Plain IDF removed exactly the words the question shares with the context, because they repeat; the query terms fixed that (facts kept 67% → 87.5% on `eval/loop_probe.py`). No models.
 - **(1b) Sentence level:** every word w in sentence s scores I(s) · I_idf(w) / max I_idf, so words are ordered inside a sentence.
 - Units with the **lowest** score are removed first. A random scorer is the random-removal baseline.
 
@@ -535,14 +535,16 @@ Three seeds for any sampling. 95% bootstrap confidence intervals. Paired bootstr
 7. Full evaluation — baselines, main runs, ablations, sweeps, statistics.
 8. Paper — filled only with results from `results/`.
 
-**Progress (2026-11-27):**
+**Progress (2026-12-02):**
 
 - [x] M1 segmenter, protected spans, types, lexicon, CLI
 - [x] M2 analyzer v1, CLI
 - [x] M0 tokenizer layer; M1 tiers + intake; M6 validator (NLI threshold 0.05); M3 pilot scorer
-- [x] 362 tests passing
+- [x] M5 normalize + removal loop (backoff, P0 validation, T_min gate)
+- [x] 427 tests passing
 - [x] Plan decisions: formula numbering, word-level removal, one-shot REINFORCE, reward gate, soft spans as atomic units, hard-tier reading, checkpoint and compute
-- [ ] M5 normalize + removal loop with M3 ← **next**
+- [x] M5 decisions: query-aware IDF, stop on a single failure (skip optional), question words protected
+- [ ] M7 model adapter ← **next**
 - [ ] Pilot comparison vs LLMLingua-2 (go / no-go)
 - [ ] M4 learned policy
 - [ ] M7, M8

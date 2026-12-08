@@ -4,7 +4,7 @@
 
 This plan is the single source of truth for the code and the paper. Where the paper draft and the plan disagree, the decision and the reason are recorded in §3.
 
-*Last updated: 2026-11-30 · Status: M0 Tokenizer ✅ · M1 Segmenter ✅ (tiers + intake) · M2 Analyzer (v1) ✅ · M3 Pilot scorer ✅ · M6 Validator ✅ · removal loop, policy ⏳*
+*Last updated: 2026-12-03 · Status: M0 Tokenizer ✅ · M1 Segmenter ✅ (tiers + intake) · M2 Analyzer (v1) ✅ · M3 Pilot scorer ✅ · M5 Normalize + loop ✅ · M6 Validator ✅ · policy, adapter, delivery ⏳*
 
 ---
 
@@ -130,13 +130,13 @@ Built: 10 task types, role-weighted lexical cues plus structural features, a sof
 - Inference: the π_θ scores pick the k lowest-scoring removable words at each step. The classifier is re-run on the current prompt at each step, so the iterative cost is linear in the number of steps.
 - **Compute:** development, debugging and short runs happen on the laptop (RTX 4050 Laptop, 6 GB VRAM: enough for mBERT-base with fp16 and small batches, plus MiniLM for the reward). Full training runs on Kaggle (free 16 GB T4 or P100; check the current weekly GPU quota and session limit). Colab free is the fallback. Save checkpoints regularly so a session limit does not lose work.
 
-### M5 — Normalize and removal loop `aspo/optimizers.py` ⏳
+### M5 — Normalize and removal loop `aspo/optimizers.py` ✅ (2026-12-02)
 1. **Normalize** (no content removed): collapse repeated whitespace and blank lines; remove a curated list of filler and politeness phrases ("could you please kindly…", "I was wondering if…") outside protected spans and code; JSON minify (never Python or YAML, where whitespace matters).
 2. **Removal loop** (formulas (10) and (11)): repeat, starting from the normalized prompt, until the validator fails or no removable word is left:
    - score the removable words with the active scorer (M3 pilot or M4 policy);
    - remove the k lowest-scored removable words;
    - validate every f steps (f = 1 in the pilot);
-   - on failure, restore the last passing text and stop.
+   - on failure, restore the last passing text; **back off** (halve k and retry; decided 2026-12-02) and stop only when a batch of one unit fails or after `max_backoffs` failures.
 3. **Optional lexical rewrite** (an extra, not a core claim): verbose-to-concise phrase substitutions, accepted only if they save tokens under the target tokenizer and pass NLI. Reported as a separate ablation.
 
 ### M6 — Validator `aspo/validator.py` ✅ (2026-11-27)
@@ -184,9 +184,12 @@ LiteLLM, giving one interface for OpenAI, Anthropic, Gemini and Ollama. Passes s
 (1)   I(u)     = α·d̂(u) + (1−α)·r̂(u)                                       pilot scorer (M3, drift)
         d(u) = 1 − cos(e(P), e(P∖u)),  r(u) = max(0, cos(e(u), e(q))),  x̂ = x / max_u x,  α = 0.5
         q = original text of the QUESTION + INSTRUCTION segments (whole prompt if none)
-(1a)  I_idf(u) = mean_{w∈u} idf(w)·φ(w),  idf(w) = ln((1+N)/(1+df(w))) + 1 over the N sentences of P
+(1a)  I_idf(u) = mean_{w∈u} [idf(w)·φ(w)·(1 + β·q(w))] · (1 + γ·ρ(s(u))) · (1 + σ·soft(u))      (revised 2026-12-03)
+        idf(w) = ln((1+N)/(1+df(w))) + 1 over the N sentences of P
+        q(w) = 1 if w is a content word of the QUESTION/INSTRUCTION text;  ρ(s) = share of those words in sentence s
+        soft(u) = 1 if u is a soft span (fact);  β = γ = σ = 1;  words match on a 5-letter stem
         φ(w) = 0.3 for function words, else 1 (punctuation-only tokens not damped)      pilot scorer (M3, IDF)
-(1b)  sentence level (default): u = a sentence s; each unit w ∈ s scores I(s) · I_idf(w) / max I_idf
+(1b)  sentence level (default): u = a sentence s; each unit w ∈ s scores I(s) · I_idf(w) / max I_idf   (I_idf with β = γ = 0)
 (2)   C        = Σ_k w_k·f_k ,  Σ w_k = 1,  k ∈ {task, reasoning, constraints, length, technical, structure}
         f_length      = min(1, log(1+T_M(P)) / log(1+T_ref))
         f_task        = Σ_t p(t|P)·κ_t
@@ -213,6 +216,10 @@ LiteLLM, giving one interface for OpenAI, Anthropic, Gemini and Ollama. Passes s
         score(w) = π_θ(keep | w)  (policy, formula (13))  or  I(w)  (pilot)
         stop at the first t where V(P_t) = 0
 (11)  Stop point:  t* = max{ t : V(P_s) = 1 for all s ≤ t };   output P_{t*}
+        with backoff: on V(P_t) = 0, P_t := P_{t−1} and k_cap := ⌊k_t/2⌋ (k_{t+1} = min(k_{t+1}, k_cap));
+        stop when the failing batch has one unit (or after max_backoffs failures)
+        option on_unit_failure = skip: keep that unit for good and continue (≤ max_skips); not the default
+        words of QUESTION segments are never removed (protect_roles)
 (12)  Reward (per candidate P′, used in training and tuning):
         R(P′) = G(P′) · [ w_c · (T_M(P) − T_M(P′)) / T_M(P)  +  w_q · cos(e(P), e(P′)) ]
         G(P′) = 1  iff  H(P′) ∧ Q(P′) ∧ [cos(e(P), e(P′)) ≥ τ(C)]   (the validator (9) without N); otherwise 0
@@ -409,4 +416,36 @@ Dependencies stay optional so the core runs without heavy libraries: `[tok]` tik
 - **Decision: IDF is the default scorer.** `make_scorer(name=None)` → `IDFScorer()`; names `idf`, `drift` (sentence level), `drift-word`, `random`. The M5 loop takes `scorer=` and falls back to the default; the other scorers remain for the pilot comparison and the baselines.
 - **M1: line-start structure markers are non-removable.** `Segment.structure_markers()` (header marks, bullets, list numbers and letters, quote marks, rules, table pipes at the start of a line); `removal_units()` excludes them, and a soft span touching one is kept whole. **Decision:** excluded from the units rather than made hard spans, so they do not inflate the analyzer's constraint factor (f_constraints counts hard spans).
 
-**Tests:** 381 passing (48 segmenter/protected-span + 33 analyzer + 43 tokenizer + 167 tiers + 18 intake + 35 validator + 37 scorer; 5 load the real models and are marked `slow`).
+### ✅ M5 Normalize + removal loop (2026-12-02)
+- `optimize_prompt(prompt, model, scorer=None, validator=None, config=OptimizerConfig())` → `OptimizeResult` (output text or messages, T_M before/after, `savings()`, stop reason, per-step log, normalize level, soft retention, final check, timings). CLI: `python -m aspo.optimizers file -m model [-s scorer] [--min-tokens 0] [--target 0.3] [--no-nli] [--json]`.
+- **Decisions (user, 2026-12-02):** backoff on failure (halve k, stop when one unit fails); P0 is validated (fallback: whitespace-only, then none); the T_min = 200 gate lives in M5 (`min_tokens`, 0 disables); chat prompts: every role is compressed by default, `frozen_roles` for M8's `prefix_freeze`.
+- **Normalize** = edits per segment that never touch a protected span or structure marker, so P0 keeps segment ids, roles and spans (offsets shifted).
+  - Filler phrases only in SYSTEM/INSTRUCTION/QUESTION/FORMAT/OTHER. At a sentence start: "could you (please)", "I would like you to", "I was wondering if you could", "kindly", "please", "please note that" (the next letter is capitalised). Anywhere: "please"/"kindly" between words, ", please" at the end, "thanks in advance".
+  - Whitespace (not in CODE or DATA): collapse inner space runs, strip line-end spaces, at most one blank line, also in the gaps between segments; indentation kept.
+  - JSON minify in DATA segments that parse as JSON: whitespace outside string literals only. CODE is never touched.
+- The validator always compares a candidate against the **original** P (replacements on the original segments); the output is rendered from P0 so its normalized gaps survive.
+- Steps: score (M3) → drop frozen roles → k_t = max(1, ⌈0.05·|R_t|⌉) or fixed k (capped after a backoff) → validate every f steps → pass: keep / fail: restore the last validated state, back off. An unvalidated tail (f > 1) is validated before the final check. `target_reduction` stops early.
+- Fixed along the way: the analyzer called `to_text()` on chat prompts when a target model was set (it now sums the sources), which also closes BACKLOG M2 "pass the target model from the pipeline"; "Kindly", "Basically", "Actually", "Just" added to `ENTITY_STOPWORDS` (they were detected as entities, hence hard).
+- Speed: once the models are loaded, a run on the 146-token example takes 0.03–0.1 s with a warm validator cache. Cold start is dominated by model loading and the Hugging Face hub check (MiniLM once took 44 s with network checks); set `HF_HUB_OFFLINE=1` after the first download.
+- **Finding (2026-12-02, example prompt, real models):** the loop works mechanically, but the scorers behave very differently. IDF reached −27% tokens and stopped at NLI, yet it removed the facts the question needs ("Services", "$24.97 billion", "$94.9 billion") and "How much did" from the question; the validator let that through (cos 0.95 ≥ τ = 0.86; question-segment NLI 0.12 ≥ 0.05). Cause: in-prompt IDF scores a word low when it repeats, and the words shared by the question and the context are exactly the ones that repeat. Drift-sentence reached only −5% (all facts kept) and random −1%: both stopped early because the lowest-ranked unit ("You" in "You are a helpful …", rejected by NLI) failed at k = 1, and backoff then stops. Open decisions in BACKLOG M3/M5.
+
+### ✅ M5 decisions: query-aware IDF, stop (skip optional), questions protected (2026-12-03)
+- The user asked to try *skip on a single-unit failure* and *query-aware IDF*, and to try other options if they still performed badly. Measured with the new **`eval/loop_probe.py`**: 8 prompts (RAG finance, medical leaflet, product specs, history passage, meeting notes, support ticket, sales table, instruction-only travel plan), each with the strings an answer needs. Real validator models, gpt-4o-mini token counts.
+
+| Config | TR | facts kept | prompts with all facts | validations |
+|---|---|---|---|---|
+| IDF plain, stop | 34.3% | 67.0% | 38% | 15.0 |
+| IDF query-aware, stop | 34.0% | 85.4% | 75% | 14.9 |
+| IDF query-aware, skip (cap 10), τ0 .80 / .85 / .90 | 51.9 / 44.1 / 37.6% | 45.9 / 62.6 / 72.5% | 0 / 12 / 38% | 31–38 |
+| drift, stop | 36.1% | 84.4% | 62% | 17.9 |
+| drift, skip (cap 10), τ0 .80 / .90 | 53.1 / 42.8% | 70.9 / 82.5% | 25 / 62% | 37–40 |
+| random, skip (cap 10) | 52.1% | 51.3% | 0% | 42.1 |
+| IDF query-aware + fact weight, skip (cap 3), τ0 .80 / .85 | 42.1 / 35.6% | 83.2 / 89.5% | 50 / 62% | 25–27 |
+| **IDF query-aware + fact weight, stop (default)** | **36.4%** | **87.5%** | **75%** | **19.1** |
+
+- **Query-aware IDF works:** at the same compression, facts kept 67% → 85%, prompts keeping every needed fact 38% → 75%. Formula (1a) is revised: I_idf(u) = mean_w[idf(w)·φ(w)·(1 + β·q(w))]·(1 + γ·ρ(s(u)))·(1 + σ·soft(u)), β = γ = σ = 1 (q: w is a query content word; ρ: share of query words in u's sentence; soft: u is a soft span). Words match on a 5-letter stem.
+- **Skip does not work as the default:** it always buys compression with facts (best case 83–90% facts but only 50–62% complete prompts). Once a unit fails, the loop keeps removing whatever the validator still allows, and S (τ(C) ≈ 0.86) cannot see a lost answer fact. Skip stays as an option (`on_unit_failure="skip"`, `max_skips` = 3); the default is **stop** (plain formula (11) + backoff).
+- **Questions are protected:** NLI cannot judge question edits (it scores "How Services contribute, YoY growth?" 0.975 against "How much did Services contribute…", and "Berlin Wall fall?" 0.18), so `protect_roles = {QUESTION}` by default: normalize may still drop filler there (validated), but the loop never removes question words.
+- Remaining misses with the default: multi-word answers trimmed inside ("three times a day" → "three times day", "Thirty Years' War"). Fixed along the way: `OptimizeResult.tau` was None whenever the last check failed (`ValidationResult.__bool__`).
+
+**Tests:** 427 passing (48 segmenter/protected-span + 33 analyzer + 43 tokenizer + 163 tiers + 22 intake + 35 validator + 42 scorer + 41 optimizer; 6 load the real models and are marked `slow`).
