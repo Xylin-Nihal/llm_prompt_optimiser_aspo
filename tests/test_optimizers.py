@@ -206,8 +206,8 @@ def test_short_prompt_passes_through():
 
 # ---------------------------------------------------------------- loop
 def test_loop_without_semantic_checks_removes_everything_removable():
-    r = optimize_prompt(PROMPT, MODEL, validator=fake(check_similarity=False),
-                        config=cfg(protect_roles=frozenset()))
+    r = optimize_prompt(PROMPT, MODEL, validator=fake(check_similarity=False, check_facts=False),
+                        config=cfg(small_question_words=0))
     assert r.stop_reason == "exhausted" and r.optimized
     assert r.units_removed == r.units_total > 0
     sp = segment(PROMPT, NO_SPACY)
@@ -341,10 +341,54 @@ def test_normalized_offsets_point_at_segment_text(prompt):
 
 
 # ---------------------------------------------------------------- skip, protect_roles (2026-12-03)
-def test_question_words_are_never_removed_by_default():
+def test_small_question_words_are_never_removed_by_default():
     r = optimize_prompt(PROMPT, MODEL, validator=fake(check_similarity=False), config=cfg())
     assert "Question: What was Apple's revenue in Q4 2024?" in r.output
     assert r.stop_reason == "exhausted" and r.units_removed < r.units_total
+
+
+LONG_Q = (
+    "Context:\nThe shop sold 40 apples on Monday and 25 pears on Tuesday.\n\n"
+    "Question: Thinking carefully about all of the different sales that were described in the "
+    "short report above, and also taking into account the various kinds of fruit that the small "
+    "shop sold during that particular week, how much fruit did the shop sell in total?"
+)
+
+
+def test_big_question_shrinks_but_keeps_its_question_phrase():   # 2026-12-08
+    r = optimize_prompt(LONG_Q, MODEL, validator=fake(check_similarity=False), config=cfg())
+    q_before = LONG_Q.split("Question:")[1]
+    q_after = r.output.split("Question:")[1]
+    assert len(q_after.split()) < len(q_before.split())
+    assert "how much" in q_after
+
+
+MATH_Q = (
+    "Solve the math word problem step by step. Calculate the result and give the final number.\n\n"
+    "Question: Josh decides to try flipping a house. He buys a house for $80,000 and then puts "
+    "in $50,000 in repairs. This increased the value of the house by 150%. How much profit did "
+    "he make after he sold the house at the new value?"
+)
+
+
+def test_reasoning_questions_are_frozen_whatever_their_length():   # 2026-12-08
+    from aspo import analyze
+    from aspo.types import TaskType
+    assert analyze(MATH_Q).task is TaskType.REASONING
+    q = MATH_Q.split("Question:")[1]
+    assert len(q.split()) > 30
+    r = optimize_prompt(MATH_Q, MODEL, validator=fake(check_similarity=False), config=cfg())
+    assert q in r.output
+    r2 = optimize_prompt(MATH_Q, MODEL, validator=fake(check_similarity=False),
+                         config=cfg(frozen_question_tasks=frozenset()))
+    assert q not in r2.output and "How much" in r2.output
+
+
+def test_related_facts_are_never_removed():                     # check F, 2026-12-08
+    r = optimize_prompt(PROMPT, MODEL, validator=fake(check_similarity=False), config=cfg())
+    for fact in ("$94.9 billion", "2024-10-31", "6%"):
+        assert fact in r.output
+    assert "https://apple.com/newsroom" not in r.output         # unrelated fact may go
 
 
 class PickyValidator(BudgetValidator):

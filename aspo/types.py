@@ -49,6 +49,7 @@ class SpanKind(str, Enum):
     NEGATION = "negation"         # clause containing a negation
     CONSTRAINT = "constraint"     # sentence with must/only/at most/...
     FORMAT = "format"             # sentence specifying output format
+    INTERROGATIVE = "interrogative"   # question phrase ("how much", "which", "is ...") - QUESTION only
 
 
 #: Kinds whose spans are indivisible tokens - anything nested inside them is redundant.
@@ -85,7 +86,7 @@ HARD_ROLES = frozenset({SegmentRole.SYSTEM, SegmentRole.INSTRUCTION, SegmentRole
 
 #: Kinds that are hard in any role.
 ALWAYS_HARD_KINDS = frozenset({SpanKind.NEGATION, SpanKind.CONSTRAINT, SpanKind.FORMAT,
-                               SpanKind.CODE, SpanKind.PLACEHOLDER})
+                               SpanKind.CODE, SpanKind.PLACEHOLDER, SpanKind.INTERROGATIVE})
 
 
 def span_tier(kind: SpanKind, role: SegmentRole) -> Tier:
@@ -129,6 +130,8 @@ class RemovalUnit:
 _WORD = re.compile(r"\S+")
 _MARKER = re.compile(r"#{1,6}|[-*+•]|\d{1,3}[.)]|\(\d{1,3}\)|[A-Za-z][.)]|\([A-Za-z]\)|>+|[-*_=]{3,}")
 _TABLE_CELL = re.compile(r"[|:\-]*\|[|:\-]*")
+_HEADING_LINE = re.compile(r"(?m)^[ \t]*(#{1,6}[ \t]+\S[^\n]*?)[ \t]*$")
+_LABEL = re.compile(r"(?m)^[ \t]*([A-Z][\w'’-]*(?:[ \t]+[\w'’-]+){0,3}:)(?=\s|$)")
 
 
 @dataclass
@@ -211,6 +214,22 @@ class Segment:
                 line_start = False
         return out
 
+    def section_labels(self) -> list[tuple[int, int]]:
+        """(start, end) of section labels, which keep the prompt's structure readable
+        (decided 2026-12-08): the segment's header (``text[:body_start]``, e.g.
+        "### Context" or "Question: "), every Markdown heading line in full, and a
+        line-start label of at most four words ending in a colon ("Leaflet:",
+        "Customer message:", "Notes:")."""
+        out: list[tuple[int, int]] = []
+        head = self.text[:self.body_start].rstrip()
+        if head:
+            out.append((0, len(head)))
+        for m in _HEADING_LINE.finditer(self.text):
+            out.append(m.span(1))
+        for m in _LABEL.finditer(self.text):
+            out.append(m.span(1))
+        return merge_intervals(out)
+
     def removal_units(self) -> list[RemovalUnit]:
         """The removable units of this segment, in order.
 
@@ -218,10 +237,12 @@ class Segment:
         * The words that overlap a soft span form one unit (overlapping soft spans
           merge into one unit). If any of those words is hard, the whole unit is
           kept, so a soft span is never partly removed.
-        * Line-start structure markers (``structure_markers()``) are never returned,
-          and a soft span that touches one is kept whole, like a hard word.
+        * Line-start structure markers (``structure_markers()``) and section labels
+          (``section_labels()``) are never returned, and a soft span that touches one
+          is kept whole, like a hard word.
         * Every other word is its own unit."""
-        hard = merge_intervals(self.hard_intervals() + self.structure_markers())
+        hard = merge_intervals(self.hard_intervals() + self.structure_markers()
+                               + self.section_labels())
 
         def overlaps(a: int, b: int, ivs) -> bool:
             return any(s < b and a < e for s, e in ivs)

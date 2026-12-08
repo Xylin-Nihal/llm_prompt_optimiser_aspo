@@ -62,6 +62,7 @@ class ValidatorConfig:
     # which checks run (ablation hooks)
     check_hard: bool = True
     check_question: bool = True
+    check_facts: bool = True           # F: related facts kept (decided 2026-12-08)
     check_similarity: bool = True
     check_nli: bool = True
     # thresholds
@@ -215,6 +216,8 @@ class Validator:
         self._emb_cache = _LRU(self.config.cache_size)    # chunk text -> embedding
         self._nli_cache = _LRU(self.config.cache_size)    # (premise, hyp) -> P(entail)
         self._wp_cache = _LRU(self.config.cache_size)     # word -> word-piece count
+        self._facts_for: SegmentedPrompt | None = None
+        self._facts: dict[int, list[tuple[int, int]]] = {}
 
     # ---------------------------------------------------------------- lazy models
     @property
@@ -232,19 +235,19 @@ class Validator:
     # ---------------------------------------------------------------- public API
     def validate(self, sp: SegmentedPrompt, replacements: Mapping[int, str],
                  complexity: float | IntentAnalysis = 0.0) -> ValidationResult:
-        """Formula (9): run H, Q, S, N on the candidate ``sp.to_text(replacements)``."""
+        """Formula (9): run H, Q, F, S, N on the candidate ``sp.to_text(replacements)``."""
         cfg = self.config
         return self._run(sp, replacements, complexity,
                          hard=cfg.check_hard, question=cfg.check_question,
-                         similarity=cfg.check_similarity, nli=cfg.check_nli)
+                         facts=cfg.check_facts, similarity=cfg.check_similarity, nli=cfg.check_nli)
 
     def gate(self, sp: SegmentedPrompt, replacements: Mapping[int, str],
              complexity: float | IntentAnalysis = 0.0) -> ValidationResult:
-        """Formula (12) gate G = H ∧ Q ∧ [cos ≥ τ(C)]: the validator without NLI."""
+        """Formula (12) gate G = H ∧ Q ∧ F ∧ [cos ≥ τ(C)]: the validator without NLI."""
         cfg = self.config
         return self._run(sp, replacements, complexity,
                          hard=cfg.check_hard, question=cfg.check_question,
-                         similarity=cfg.check_similarity, nli=False)
+                         facts=cfg.check_facts, similarity=cfg.check_similarity, nli=False)
 
     def similarity(self, sp: SegmentedPrompt, replacements: Mapping[int, str]) -> float:
         """cos(e(P), e(P')) with the chunked-mean embedding (used by the reward too)."""
@@ -294,12 +297,14 @@ class Validator:
                                 seconds=time.perf_counter() - t0)
 
     # ---------------------------------------------------------------- the checks
-    def _run(self, sp, replacements, complexity, *, hard, question, similarity, nli) -> ValidationResult:
+    def _run(self, sp, replacements, complexity, *, hard, question, similarity, nli,
+             facts=True) -> ValidationResult:
         t0 = time.perf_counter()
         _check_ids(sp, replacements)
         c = complexity.complexity if isinstance(complexity, IntentAnalysis) else float(complexity)
         threshold = tau(c, self.config.tau0, self.config.tau1)
         plan = [("hard", hard, self._check_hard), ("question", question, self._check_question),
+                ("facts", facts, self._check_facts),
                 ("similarity", similarity, lambda s, r: self._check_similarity(s, r, threshold)),
                 ("nli", nli, self._check_nli)]
         checks: dict[str, CheckResult] = {}
@@ -343,6 +348,31 @@ class Validator:
                 if s.role in self.config.question_roles and s.text.strip()
                 and not replacements.get(s.id, s.text).strip()]
         return CheckResult("question", not lost, details=lost)
+
+    def related_facts(self, sp: SegmentedPrompt) -> dict[int, list[tuple[int, int]]]:
+        """``scorer.related_facts`` for this prompt, cached for the last prompt seen."""
+        if self._facts_for is not sp:
+            from .scorer import related_facts
+            self._facts = related_facts(sp)
+            self._facts_for = sp
+        return self._facts
+
+    def _check_facts(self, sp: SegmentedPrompt, replacements: Mapping[int, str]) -> CheckResult:
+        """F: every soft span in a sentence that shares a content word with the query
+        is still present, verbatim and in order (decided 2026-12-08)."""
+        missing = []
+        facts = self.related_facts(sp)
+        for seg in sp.segments:
+            if seg.id not in replacements or seg.id not in facts:
+                continue
+            new, cursor = replacements[seg.id], 0
+            for a, b in sorted(facts[seg.id]):
+                pos = new.find(seg.text[a:b], cursor)
+                if pos < 0:
+                    missing.append({"segment": seg.id, "role": seg.role.value, "fact": seg.text[a:b]})
+                else:
+                    cursor = pos + (b - a)
+        return CheckResult("facts", not missing, details=missing)
 
     def _check_similarity(self, sp, replacements, threshold: float) -> CheckResult:
         """S: cos(e(P), e(P')) ≥ τ(C)."""

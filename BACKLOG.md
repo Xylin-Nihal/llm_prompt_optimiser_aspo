@@ -13,7 +13,7 @@ How to read this file:
 
 Tick the boxes as items are done, and add new items as modules are built.
 
-*Last updated: 2026-12-03 · built: M0, M1 (incl. tiers + intake), M2 v1, M3 pilot scorer, M5 normalize + loop, M6 (incl. NLI decision) · next: M7 adapter · tests: 427 passing*
+*Last updated: 2026-12-08 · built: M0, M1 (incl. tiers + intake + question phrases + section labels), M2 v1, M3 pilot scorer, M5 normalize + loop, M6 (incl. NLI decision + check F), real-data probe · next: M7 adapter · tests: 452 (446 fast + 6 slow)*
 
 **MVP progress:** M0 ✅ · M1 ✅ · M2 ✅ v1 · M3 ✅ · M4 (not needed for the MVP) · M5 ✅ · M6 ✅ · M7 ⏳ · M8 ⏳
 
@@ -50,7 +50,8 @@ Tick the boxes as items are done, and add new items as modules are built.
 - [x] **Two-tier protection mapping** (done 2026-11-26). `Tier` on every `ProtectedSpan`, `span_tier(kind, role)`, `Segment.hard_spans / soft_spans / is_hard() / removal_units()`. OTHER segments count as hard. A soft span that overlaps a hard span is promoted to hard.
 - [x] **Intake checks** (done 2026-11-26, `aspo/intake.py`). Empty prompts raise `EmptyPromptError`. A prompt longer than the model's context window (or `max_tokens`) returns `optimise=False, reason="too_long"` and is sent unchanged.
 - [x] **Line-start structure markers are non-removable** (done 2026-11-30). `Segment.structure_markers()` finds Markdown header marks (`#`–`######`), bullets (`-` `*` `+` `•`), list numbers and letters (`1.` `2)` `(3)` `a.` `b)` `(c)`), quote marks (`>`), rules (`---`) and table pipes (`|`, `|---|`) at the start of a line (after indentation or other markers). `removal_units()` leaves them out, and a soft span that touches one is kept whole. They are *not* hard spans, so they do not count toward the analyzer's constraint factor; they cannot be lost because the loop always rebuilds text from the original.
-- [ ] **[post-MVP]** Decide whether section labels ("Context:", "Question:") should be hard. Today they are ordinary removable words; the validator's Q check only guards that a QUESTION/FORMAT segment is not removed entirely.
+- [x] **Section labels are always kept** (decided 2026-12-08). `Segment.section_labels()`: the segment header (`text[:body_start]`, e.g. "### Context", "Question: "), every Markdown heading line in full, and a line-start label of at most four words ending in a colon ("Leaflet:", "Customer message:"). Left out of `removal_units()` like structure markers; not hard spans.
+- [x] **Question phrases are hard spans** (decided 2026-12-08). New span kind `INTERROGATIVE`, detected in QUESTION segments only: wh-phrases ("how much/many/long/often…", "what kind of", "what", "which", "who", "when", "where", "why", "how", "whether") and the auxiliary that opens a yes/no question ("Is …?", "Did …?"). Always hard; not counted as technical content by the analyzer.
 - [ ] **[post-MVP]** Simple language check. Non-English prompts get the "safe" preset, which removes filler only.
 - [ ] **[post-MVP]** Install spaCy plus `en_core_web_sm` in `.venv` and re-run the tests with NER on. Today, entities come from rules only.
 - [ ] **[paper]** Measure segmenter role accuracy on a small hand-labelled set. Optional, but it backs the "role-aware" claim.
@@ -61,6 +62,7 @@ Tick the boxes as items are done, and add new items as modules are built.
 - Without spaCy, ENTITY detection is weaker: capitalised-phrase rules only.
 - Constraint and format detection depends on cue words. An unusual phrasing of a constraint can be missed, and a missed hard span is not protected.
 - Negation spans protect the whole clause, so entities and numbers inside a negated sentence in a document become hard. This is safe, but lowers compression on negation-heavy documents.
+- The label rule (≤ 4 words + colon at a line start) also keeps short clauses such as "Tim said:" or "The plan worked well:". Harmless, slightly lowers compression.
 - A line that starts with a capital letter plus a full stop ("A. Smith wrote …") is read as a lettered list marker, so that initial is kept. Harmless, but slightly lowers compression.
 - Structure markers are not checked by the validator's H check (they are not hard spans); they are safe only because removal always goes through `removal_units()`. A future rewrite step (M5.3) must respect them too.
 - Intake counts text only (no chat-template tokens, no images), so a prompt just under the context window can still be rejected by the provider.
@@ -108,7 +110,6 @@ Built 2026-11-27: `IDFScorer` (formula 1a), `DriftScorer` (formulas 1 and 1b, se
 - **IDF removed question-relevant facts** (found 2026-12-02): in-prompt IDF scores repeated words low, and words shared by the question and the context repeat by definition. **Fixed 2026-12-03** with the query term (β), the sentence term (γ) and the fact weight (σ). Still lexical: "YoY" does not match "year over year"; only drift's embedding relevance links them.
 - Drift-word embeds single words with MiniLM, so its relevance term is weak; it is also slow (≈1.5–2.8 s per step on ~1,000 words).
 - Each drift term is scaled by its maximum over the candidates (x / max x). This departs from the plain formula (1), and is stated as such in §6 of the plan.
-- Section labels ("Context:", "Question:") are ordinary words, so they can be ranked low and removed (see M1 open work).
 
 ` inside a merged gap only when it keeps one of the original runs; mixed line endings are not otherwise changed.
 
@@ -137,8 +138,14 @@ Built 2026-12-02: `normalize()` (M5.1) and `optimize_prompt()` (M5.2) with backo
 
 - [x] **Single-unit failure: stop (default), skip optional** (decided 2026-12-03 with `eval/loop_probe.py`). Skip was tried as asked: it always traded answer facts for compression (best: 83–90% facts kept, 50–62% of prompts complete), because the validator cannot see a lost fact. Kept as `on_unit_failure="skip"`, `max_skips=3`.
 - [x] **IDF fixed: query-aware + fact weight** (2026-12-03). Facts kept 67% → 87.5%, complete prompts 38% → 75%, TR 34% → 36%. Formula (1a) revised in the plan.
-- [x] **Question words are never removed** (`protect_roles={QUESTION}`, 2026-12-03): NLI cannot judge question edits. Alternative for later: protect only the interrogative phrase ("how much", "which") as a hard span in M1, to compress long questions too.
-- [ ] **[paper]** Grow `eval/loop_probe.py` (8 prompts written by us) into a proper set from the evaluation datasets, and re-run the table on the validation split. Report fact retention next to TR.
+- [x] **Question words are never removed** (`protect_roles={QUESTION}`, 2026-12-03): NLI cannot judge question edits. **Replaced 2026-12-08:** a QUESTION segment of ≤ 30 words (`small_question_words`) loses no words; a longer one can shrink but keeps its question phrases (INTERROGATIVE hard spans, M1). `protect_roles` now defaults to empty.
+- [x] **Reasoning questions are frozen at any length** (decided 2026-12-08 after the real-data probe, option B). `frozen_question_tasks = {REASONING}`: when M2 labels the task reasoning, QUESTION segments lose no words. GSM8K problems (median 47 words) were losing small words that change the answer ("increased value house 150%"); now 100% are kept intact, for 0.3 points of TR (52.8% → 52.5%).
+- [ ] **[paper]** With M7: GSM8K accuracy with and without the reasoning freeze, and with the few-shot exemplars compressed vs kept (the exemplars are still cut to keywords, ≈53% TR).
+- [ ] **[post-MVP]** If M2 mislabels a math prompt (not reasoning), the 30-word rule applies and the problem can shrink. Measure M2's reasoning recall on the analyzer evaluation set.
+- [x] **Stop confirmed as the default** (2026-12-08).
+- [x] **Related facts are never removed** (2026-12-08): units overlapping a related fact (validator check F) are left out of the ranking, so the loop never spends a validation on them.
+- [x] **Real-data check before M7** (2026-12-08): `eval/real_probe.py` on HotpotQA, LongBench MultiFieldQA-en and GSM8K 8-shot (see the progress log in the plan).
+- [ ] **[paper]** Re-run the real-data probe on the validation split, with answer accuracy from the target LLM (needs M7).
 - [ ] **[post-MVP]** Multi-word answers can lose an inner word ("three times a day" → "three times day"). Options: treat frequency/duration phrases as soft spans in M1, or score n-grams that occur in the query's answer sentence together.
 - [ ] **[paper]** Batch-size sweep k ∈ {1, 4, 16, 64} and the 5% default. Validator-frequency sweep f ∈ {1, 2, 4, 8}.
 - [ ] **[paper]** Measure how often a later step would have passed after the first failure (the stop-point assumption, formula (11)), with and without backoff.
@@ -165,10 +172,12 @@ Built 2026-12-02: `normalize()` (M5.1) and `optimize_prompt()` (M5.2) with backo
 - [ ] **[post-MVP]** Speed up S. About 40–50 ms per step comes mostly from one MiniLM call per changed chunk; batch the candidates of several steps, or move the vector maths to numpy or torch.
 - [ ] **[paper]** Validator precision and recall against human labels. Validator on vs off. Cosine-only vs cosine + NLI. Frequency sweep f ∈ {1, 2, 4, 8}.
 - [ ] **[post-MVP]** Tune τ0 and τ1 on the validation split.
+- [x] **Check F: related facts kept** (decided 2026-12-08). A soft span in a sentence that shares a content word (5-letter stem) with the QUESTION or INSTRUCTION text must stay verbatim and in order. Runs after Q, before S; part of `gate()` and switchable (`check_facts`). On `eval/loop_probe.py`: facts kept 87.5% → 93.8%, prompts with all facts 75% → 88%, TR 35.6% → 28.9%.
 
 **Limitations**
 
 - The validator is a proxy for answer quality, not a guarantee.
+- F is lexical: a fact is "related" only if its sentence shares a word stem with the query ("YoY" ≠ "year over year"), and an answer that is not a soft span (a plain noun phrase like "a minor basilica", or "three times a day") is not covered.
 - **Found in the M5 loop (2026-12-02):** at τ(C) = 0.86, S passed a candidate that had lost the two figures the question asks about (cos 0.95), and N (threshold 0.05) passed "How much did Services contribute …" → "How Services contribute …" (0.12). Question segments were not in the 48-pair NLI probe; extend the probe with question edits and fact deletions.
 - DeBERTa-small's entailment probabilities are poorly calibrated on imperatives: a harmless deletion can score 0.01. The low threshold (0.05) works because meaning-losing deletions score near 0.000, but about 1 in 8 harmless instruction edits is still rejected (conservative).
 - DeBERTa reads at most 512 tokens, so a very long instruction segment is only partly checked.

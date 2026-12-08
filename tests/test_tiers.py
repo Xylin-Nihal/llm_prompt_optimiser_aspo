@@ -9,7 +9,7 @@ NO_SPACY = SegmenterConfig(use_spacy=False)
 CONTENT_ROLES = [R.CONTEXT, R.DATA, R.HISTORY, R.TOOL_OUTPUT, R.EXAMPLE]
 HARD_ROLES = [R.SYSTEM, R.INSTRUCTION, R.QUESTION, R.FORMAT, R.OTHER, R.CODE]
 SOFT_KINDS = [K.NUMBER, K.DATE, K.ENTITY, K.URL, K.EMAIL, K.PATH, K.QUOTED]
-ALWAYS_HARD = [K.NEGATION, K.CONSTRAINT, K.FORMAT, K.CODE, K.PLACEHOLDER]
+ALWAYS_HARD = [K.NEGATION, K.CONSTRAINT, K.FORMAT, K.CODE, K.PLACEHOLDER, K.INTERROGATIVE]
 
 PROMPT = (
     "You are a helpful analyst. Do not use bullet points.\n\n"
@@ -202,7 +202,8 @@ def test_markers_are_not_removal_units():
     text = "### Notes\n- Apple sells phones\n1. Read it"
     units = [u.text for u in _ctx(text).removal_units()]
     assert "###" not in units and "-" not in units and "1." not in units
-    assert {"Notes", "Apple", "sells", "Read"} <= set(units)
+    assert "Notes" not in units                       # heading text is kept (2026-12-08)
+    assert {"Apple", "sells", "Read"} <= set(units)
 
 
 def test_soft_span_touching_a_marker_is_kept_whole():
@@ -215,4 +216,36 @@ def test_soft_span_touching_a_marker_is_kept_whole():
 def test_removing_everything_keeps_the_layout():
     text = "### Notes\n- Apple sells phones\n- Banana"
     s = _ctx(text)
-    assert s.text_without(s.removal_units()) == "###\n-\n-"
+    assert s.text_without(s.removal_units()) == "### Notes\n-\n-"
+
+
+# ---------------------------------------------------------------- section labels (2026-12-08)
+@pytest.mark.parametrize("text, labels", [
+    ("### Context\nApple sells phones.", ["### Context"]),
+    ("Leaflet: buy two get one free", ["Leaflet:"]),
+    ("Customer message: my order is late", ["Customer message:"]),
+    ("Notes:\n- one", ["Notes:"]),
+])
+def test_section_labels_detected(text, labels):
+    s = _ctx(text)
+    assert [text[a:b] for a, b in s.section_labels()] == labels
+    assert not any(u.text in labels for u in s.removal_units())
+
+
+@pytest.mark.parametrize("text", [
+    "The new plan worked well: sales rose.",          # five words before the colon: not a label
+    "revenue: 5 billion",                             # lower-case start
+])
+def test_non_labels(text):
+    assert _ctx(text).section_labels() == []
+
+
+# ---------------------------------------------------------------- question phrases (2026-12-08)
+def test_question_phrases_are_hard_in_question_only():
+    p = ("Context:\nWhich shop sold what is unclear.\n\n"
+         "Question: How much fruit was sold, and which shop sold more? Is it Bob's?")
+    sp = segment(p, NO_SPACY)
+    q = seg_of(sp, R.QUESTION)
+    found = [p.text for p in q.protected if p.kind is K.INTERROGATIVE]
+    assert found == ["How much", "which", "Is"]
+    assert not any(p.kind is K.INTERROGATIVE for p in seg_of(sp, R.CONTEXT).protected)

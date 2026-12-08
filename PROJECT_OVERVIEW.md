@@ -1,6 +1,6 @@
 # TokenWise / ASPO: Project Overview
 
-*Last updated: 2026-12-03. Companion to `IMPLEMENTATION_PLAN.md`. The plan is the source of truth for decisions; this file explains the whole project, every formula and every decision in one place. If the two disagree, the plan wins and this file should be fixed.*
+*Last updated: 2026-12-08. Companion to `IMPLEMENTATION_PLAN.md`. The plan is the source of truth for decisions; this file explains the whole project, every formula and every decision in one place. If the two disagree, the plan wins and this file should be fixed.*
 
 ---
 
@@ -69,7 +69,7 @@ The result is *the most compression that still passes the checks* for each promp
 | **Removal unit** | Either a single word that does not overlap a hard span, or a whole soft span (removed all together or not at all). |
 | **Segment** | A contiguous part of the prompt with one role (for example one paragraph of context). |
 | **Role** | One of 11 labels: system, instruction, context, example, question, format, code, data, history, tool_output, other. |
-| **Protected span** | A detected item inside a segment: code, URL, email, path, placeholder, quoted text, date, number, entity, negation, constraint, format rule (12 kinds). |
+| **Protected span** | A detected item inside a segment: code, URL, email, path, placeholder, quoted text, date, number, entity, negation, constraint, format rule, question phrase (13 kinds; question phrases only in QUESTION segments). |
 | **Hard span** | A protected span that may never be removed or altered (see §7). |
 | **Soft span** | A protected span that may be removed whole, but never altered (see §7). |
 | **e(x)** | The sentence embedding of text x, from `all-MiniLM-L6-v2`. |
@@ -144,7 +144,7 @@ This is done once, before the policy is used at run time.
 | Module | File | Status | What it does |
 |---|---|---|---|
 | **M0** Tokenizer layer | `aspo/tokenizers.py` | ✅ 2026-11-25 | `count_tokens(text, model)`: tiktoken for OpenAI models, Hugging Face tokenizers for open models, provider counting endpoint or a flagged approximation otherwise. `price_per_token(model)` from LiteLLM's cost table. LRU cache, because the loop counts tokens at every step. |
-| **M1** Intake + Segmenter | `aspo/segmenter.py`, `aspo/protected.py`, `aspo/types.py`, `aspo/lexicon.py` | ✅ 2026-11-15 | Accepts text or chat messages. Assigns 11 roles. Detects 12 span kinds. Exact reconstruction (`to_text()`, `to_messages()`). Hard/soft tiers, removal units and intake checks (`aspo/intake.py`) added 2026-11-26. |
+| **M1** Intake + Segmenter | `aspo/segmenter.py`, `aspo/protected.py`, `aspo/types.py`, `aspo/lexicon.py` | ✅ 2026-11-15 | Accepts text or chat messages. Assigns 11 roles. Detects 13 span kinds. Exact reconstruction (`to_text()`, `to_messages()`). Hard/soft tiers, removal units and intake checks (`aspo/intake.py`) added 2026-11-26. |
 | **M2** Intent & Complexity Analyzer | `aspo/analyzer.py` | ✅ v1 2026-11-16 | 10 task types (qa, rag_qa, summarization, code, reasoning, extraction, classification, transformation, creative, chitchat) with probabilities, plus complexity C (formula 2). Length in T_M tokens done (with M0). To add: the prototype term (2b), a 400-prompt labelled evaluation set. |
 | **M3** Pilot scorer | `aspo/scorer.py` | ✅ 2026-11-27 | Three non-learned scorers: IDF (formula 1a), leave-one-out drift + query relevance (formulas 1, 1b; sentence or word level) and random. Proves the loop and validator work before the policy exists, and is a baseline in the ablations. |
 | **M4** Learned policy | `aspo/policy.py`, `training/` | ⏳ | LLMLingua-2-style classifier fine-tuned with one-shot REINFORCE (formulas 12–14). Hard-span words forced to keep. Re-run at every loop step. |
@@ -168,6 +168,11 @@ Protection has two tiers. The segmenter detects the spans and assigns each one a
 - **Every detected protected span** inside an INSTRUCTION, QUESTION, FORMAT or SYSTEM segment, whatever its kind (for example, a number inside an instruction).
 - CODE blocks.
 - PLACEHOLDERs (such as `{name}` or `{{var}}`) anywhere.
+- INTERROGATIVE question phrases in QUESTION segments ("how much", "which", "when", the "Is" of "Is it …?"), added 2026-12-08 so that a long question can shrink without losing what it asks.
+
+Whole question segments are frozen (no word removed) in two cases: the question has at most 30 words, or the analyzer (M2) labels the task *reasoning*. A math word problem is frozen at any length, because one small word ("increased the value **by** 150%") can change the answer and no check can see it. Measured on GSM8K: problems kept intact 10% → 100%, compression 52.8% → 52.5%.
+
+Also never removable, but not hard spans (so they don't raise the complexity score): line-start Markdown markers (`###`, `-`, `1.`, `|` …) and **section labels** (the segment header such as "### Context" or "Question:", heading lines, and line-start labels of up to four words ending in a colon).
 
 Only the **spans** are hard, not the whole segment. The other words in an instruction, question, format or system segment can still be removed. The NLI check (N in formula 9) guards those removals, so a shortened instruction must still mean the same thing.
 
@@ -280,15 +285,16 @@ Short prompts are not worth compressing; the overhead would cost more than the s
 ### (9) Validator
 
 $$
-V(P') = 1 \iff H(P') \land Q(P') \land \big[\cos(e(P), e(P')) \ge \tau(C)\big] \land N(P')
+V(P') = 1 \iff H(P') \land Q(P') \land F(P') \land \big[\cos(e(P), e(P')) \ge \tau(C)\big] \land N(P')
 $$
 
 | Check | Passes when |
 |---|---|
 | **H** | Every hard span is present verbatim. |
 | **Q** | Every QUESTION and FORMAT segment is still present (not removed entirely). |
+| **F** (2026-12-08) | Every *related fact* is still present verbatim and in order. A related fact is a soft span in a sentence that shares a content word (5-letter stem) with the question or instruction. Added because S could not see a lost answer fact. |
 | **S** (the cosine term) | The whole compressed prompt is at least τ(C) similar to the original. |
-| **N** | Every instruction-bearing segment that was changed is still entailed in both directions by its original, with NLI probability ≥ 0.8 (`cross-encoder/nli-deberta-v3-small`). |
+| **N** | Every instruction-bearing segment that was changed is still entailed in both directions by its original, with NLI probability ≥ 0.05 (`cross-encoder/nli-deberta-v3-small`; threshold chosen with `eval/nli_probe.py`). |
 
 The **final check** after the loop repeats H and Q to catch bugs. If it fails, the original P is sent and the reason is logged.
 
@@ -329,7 +335,7 @@ R(P') = G(P')\cdot\left[\, w_c\,\frac{T_M(P) - T_M(P')}{T_M(P)} \;+\; w_q\,\cos\
 $$
 
 $$
-G(P') = 1 \iff H(P') \land Q(P') \land \big[\cos(e(P), e(P')) \ge \tau(C)\big], \quad \text{otherwise } G = 0
+G(P') = 1 \iff H(P') \land Q(P') \land F(P') \land \big[\cos(e(P), e(P')) \ge \tau(C)\big], \quad \text{otherwise } G = 0
 $$
 
 - The first term rewards **compression** (in target-model tokens). The second rewards **keeping the meaning**.
@@ -396,7 +402,7 @@ Numbers are illustrative only; they are not results.
 | Scorer | Learned policy (main), pilot scorer M3 first | The pilot proves the loop works and is a non-learned baseline. |
 | Stop point | Set by the validator, not a fixed ratio | Removes hand-set budgets that reviewers would challenge (RQ1). |
 | Training mode | **One-shot REINFORCE**, as in TACO-RL | Cheap and stable. Full-loop or per-step training is far more expensive, and per-step rewards would copy LLM-DCP. |
-| Reward gate | H ∧ Q ∧ cos ≥ τ(C) | Training matches the run-time stop rule. NLI left out for cost. |
+| Reward gate | H ∧ Q ∧ F ∧ cos ≥ τ(C) | Training matches the run-time stop rule. NLI left out for cost. |
 | Starting checkpoint | LLMLingua-2 multilingual BERT-base | Fits the 6 GB laptop GPU; XLM-R-large is an optional extra run. |
 | Compute | Laptop for development, Kaggle for full training, Colab fallback | Kaggle's free 16 GB GPU and longer sessions suit full training runs. |
 | Batch size k | About 5% of removable units per step; sweep {1, 4, 16, 64} | Larger k is faster but may compress less; the sweep is the latency report. |
@@ -544,6 +550,7 @@ Three seeds for any sampling. 95% bootstrap confidence intervals. Paired bootstr
 - [x] 427 tests passing
 - [x] Plan decisions: formula numbering, word-level removal, one-shot REINFORCE, reward gate, soft spans as atomic units, hard-tier reading, checkpoint and compute
 - [x] M5 decisions: query-aware IDF, stop on a single failure (skip optional), question words protected
+- [x] 2026-12-08 decisions: stop confirmed; short questions frozen, long ones keep question phrases; reasoning (math) questions frozen at any length; validator check F; section labels kept; real-data probe (HotpotQA, LongBench, GSM8K)
 - [ ] M7 model adapter ← **next**
 - [ ] Pilot comparison vs LLMLingua-2 (go / no-go)
 - [ ] M4 learned policy

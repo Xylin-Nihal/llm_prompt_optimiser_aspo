@@ -17,8 +17,14 @@
    k doubles back. When a batch of one unit fails, the loop stops (formula (11),
    default). With ``on_unit_failure="skip"`` that unit is kept for good and the loop
    goes on, up to ``max_skips``; eval/loop_probe.py showed this costs answer facts,
-   so it is an option, not the default (2026-12-03). Words of QUESTION segments are
-   never removed (``protect_roles``; NLI cannot tell "How much did X …" from "How X …").
+   so it is an option, not the default (2026-12-03). A QUESTION segment of up to
+   ``small_question_words`` (30) words loses no words; a longer one keeps its question
+   phrases ("how much", "which", "is …"), which M1 marks as hard spans (2026-12-08).
+   When M2 labels the task REASONING (math, logic), every QUESTION segment loses no
+   words, whatever its length: in a word problem every word can change the answer
+   ("increased the value by 150%"), and no check can see that (2026-12-08).
+   Facts in sentences that share a word with the query (validator check F) are never
+   offered for removal.
 5. Final check (M6): H and Q on the rebuilt output; if it fails, P is returned.
 """
 
@@ -36,7 +42,7 @@ from .intake import check_intake
 from .scorer import Scorer, UnitRef, make_scorer, rank, removal_units
 from .segmenter import SegmenterConfig, segment
 from .tokenizers import count_tokens, savings
-from .types import Segment, SegmentedPrompt, SegmentRole, merge_intervals
+from .types import Segment, SegmentedPrompt, SegmentRole, TaskType, merge_intervals
 from .validator import ValidationResult, Validator
 
 R = SegmentRole
@@ -82,7 +88,11 @@ class OptimizerConfig:
     max_steps: int = 500
     target_reduction: float | None = None  # stop once TR ≥ this (0..1)
     frozen_roles: frozenset[SegmentRole] = frozenset()   # never touched (prefix_freeze)
-    protect_roles: frozenset[SegmentRole] = frozenset({R.QUESTION})   # normalized, no word removal
+    protect_roles: frozenset[SegmentRole] = frozenset()   # normalized, but no word removal
+    small_question_words: int = 30         # QUESTION segments up to this size lose no words;
+                                           # longer ones keep their question phrases (hard spans)
+    frozen_question_tasks: frozenset[TaskType] = frozenset({TaskType.REASONING})
+                                           # for these M2 tasks, QUESTION segments of any size lose no words
     normalize: bool = True
     fillers: bool = True
     json_minify: bool = True
@@ -422,7 +432,14 @@ def optimize_prompt(prompt: str | list[dict[str, Any]], model: str, *,
 
     # ---------------------------------------------------------------- M5.2
     units = removal_units(sp0)
-    frozen = {s.id for s in sp0.segments if s.role in cfg.frozen_roles | cfg.protect_roles}
+    frozen = {s.id for s in sp0.segments
+              if s.role in cfg.frozen_roles | cfg.protect_roles
+              or (s.role is R.QUESTION and (s.word_count <= cfg.small_question_words
+                                            or analysis.task in cfg.frozen_question_tasks))}
+    # F: facts the answer probably needs are never offered for removal
+    facts = validator.related_facts(sp0) if validator.config.check_facts else {}
+    fact_refs = {ref for ref, u in units.items()
+                 if any(a < u.end and u.start < b for a, b in facts.get(ref[0], ()))}
     removed: frozenset[UnitRef] = frozenset()
     validated = removed
     steps: list[StepLog] = []
@@ -443,7 +460,7 @@ def optimize_prompt(prompt: str | list[dict[str, Any]], model: str, *,
     for step in range(1, cfg.max_steps + 1):
         ts = time.perf_counter()
         ranked = [x for x in rank(scorer, sp0, removed)
-                  if x.ref[0] not in frozen and x.ref not in kept]
+                  if x.ref[0] not in frozen and x.ref not in kept and x.ref not in fact_refs]
         t_score += time.perf_counter() - ts
         if not ranked:
             reason = "exhausted"

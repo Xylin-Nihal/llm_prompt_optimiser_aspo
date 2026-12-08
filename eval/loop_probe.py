@@ -13,6 +13,8 @@ from __future__ import annotations
 import sys
 import time
 
+from aspo.types import SegmentRole
+
 ITEMS: list[dict] = [
     {"prompt": """You are a helpful financial analyst assistant.
 
@@ -126,9 +128,12 @@ def _idf(**kw):
 PLAIN = dict(query_weight=0, sentence_weight=0, soft_weight=0)
 QUERY = dict(soft_weight=0)
 SKIP10 = dict(on_unit_failure="skip", max_skips=10)
+# 2026-12-03 default: every QUESTION segment frozen (now only those of <= 30 words)
+OLD_Q = dict(protect_roles=frozenset({SegmentRole.QUESTION}), small_question_words=0)
 
-# Every row reported on 2026-12-03. The default (last row) is query-aware IDF with
-# the fact weight, stop on a single-unit failure, QUESTION words protected.
+# Rows reported on 2026-12-03 and 2026-12-08. The default (last row) is query-aware
+# IDF with the fact weight, stop on a single-unit failure, questions of <= 30 words
+# frozen (longer ones keep their question phrases), and validator check F.
 CONFIGS = [
     ("idf plain  stop", {}, {}, _idf(**PLAIN)),
     ("idf query  stop", {}, {}, _idf(**QUERY)),
@@ -141,7 +146,10 @@ CONFIGS = [
     ("random     skip10", dict(scorer="random", **SKIP10), {}),
     ("idf q+soft skip3", dict(on_unit_failure="skip"), {}),
     ("idf q+soft skip3 tau0=.85", dict(on_unit_failure="skip"), dict(tau0=0.85)),
-    ("idf q+soft stop  (DEFAULT)", {}, {}),
+    ("idf q+soft stop  (2026-12-03)", OLD_Q, dict(check_facts=False)),
+    ("  + check F", OLD_Q, {}),
+    ("  + big questions shrink", {}, dict(check_facts=False)),
+    ("both = DEFAULT (2026-12-08)", {}, {}),
 ]
 
 if __name__ == "__main__":

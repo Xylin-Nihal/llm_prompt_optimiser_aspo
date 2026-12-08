@@ -43,10 +43,13 @@ if TYPE_CHECKING:
 
 R = SegmentRole
 UnitRef = tuple[int, int]          # (segment id, index into seg.removal_units())
+#: Segments whose text is "the query" (what the user asks for).
+QUERY_ROLES = frozenset({R.QUESTION, R.INSTRUCTION})
 
 __all__ = [
     "UnitRef", "ScoredUnit", "Scorer", "IDFScorer", "DriftScorer", "RandomScorer",
     "removal_units", "apply_removals", "rank", "make_scorer", "DEFAULT_SCORER", "SCORERS",
+    "QUERY_ROLES", "query_words", "related_facts",
 ]
 
 _SENT_BREAK = re.compile(r"(?<=[.!?])\s+|\n+")
@@ -117,6 +120,33 @@ def _stem(word: str) -> str:
     return _norm(word)[:5]
 
 
+def query_words(sp: SegmentedPrompt, roles: frozenset[SegmentRole] = QUERY_ROLES) -> set[str]:
+    """Stemmed content words of the query segments (original text)."""
+    return {_stem(w) for s in sp.segments if s.role in roles
+            for w in s.text.split() if _content(w)}
+
+
+def related_facts(sp: SegmentedPrompt, roles: frozenset[SegmentRole] = QUERY_ROLES
+                  ) -> dict[int, list[tuple[int, int]]]:
+    """Facts the answer probably needs (decided 2026-12-08): every soft span (number,
+    date, entity, URL … in a document) that sits in a sentence sharing at least one
+    content word with the query. Returns {segment id: [(start, end), …]} in segment
+    offsets. Lexical, like the IDF query terms: "YoY" does not match "year over year"."""
+    q = query_words(sp, roles)
+    out: dict[int, list[tuple[int, int]]] = {}
+    if not q:
+        return out
+    for seg in sp.segments:
+        soft = seg.soft_spans
+        if not soft:
+            continue
+        for a, b in _sentences(seg.text):
+            if {_stem(w) for w in seg.text[a:b].split() if _content(w)} & q:
+                out.setdefault(seg.id, []).extend(
+                    (p.start, p.end) for p in soft if a <= p.start < b)
+    return out
+
+
 def _sentences(text: str) -> list[tuple[int, int]]:
     """(start, end) of each sentence: breaks after . ! ? + whitespace, and at newlines."""
     bounds, cursor = [], 0
@@ -171,7 +201,7 @@ class IDFScorer:
 
     def __init__(self, function_weight: float = 0.3, query_weight: float = 1.0,
                  sentence_weight: float = 1.0, soft_weight: float = 1.0,
-                 query_roles: frozenset[SegmentRole] = frozenset({R.QUESTION, R.INSTRUCTION})):
+                 query_roles: frozenset[SegmentRole] = QUERY_ROLES):
         self.function_weight = function_weight
         self.query_weight = query_weight
         self.sentence_weight = sentence_weight
@@ -197,8 +227,7 @@ class IDFScorer:
 
     def query_words(self, sp: SegmentedPrompt) -> set[str]:
         """Stemmed content words of the query segments (original text)."""
-        return {_stem(w) for s in sp.segments if s.role in self.query_roles
-                for w in s.text.split() if _content(w)}
+        return query_words(sp, self.query_roles)
 
     def score(self, sp: SegmentedPrompt,
               removed: frozenset[UnitRef] = frozenset()) -> dict[UnitRef, float]:

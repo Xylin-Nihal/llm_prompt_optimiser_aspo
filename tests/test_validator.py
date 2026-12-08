@@ -101,7 +101,7 @@ def test_unchanged_prompt_passes_everything(sp):
     assert r.passed and r.failed is None and bool(r)
     assert r.checks["similarity"].value == pytest.approx(1.0)
     assert r.soft_retention == 1.0
-    assert list(r.checks) == ["hard", "question", "similarity", "nli"]
+    assert list(r.checks) == ["hard", "question", "facts", "similarity", "nli"]
 
 
 # ---------------------------------------------------------------- H: hard spans
@@ -136,7 +136,7 @@ def test_hard_spans_must_keep_their_order(sp):
 
 
 def test_removing_only_soft_and_free_words_passes_h(sp):
-    v, *_ = make(check_similarity=False, check_nli=False)
+    v, *_ = make(check_facts=False, check_similarity=False, check_nli=False)
     c = seg(sp, R.CONTEXT)
     units = c.removal_units()
     new = c.text
@@ -156,14 +156,44 @@ def test_emptying_the_question_fails_q():
 
 
 def test_q_ignores_other_roles(sp):
-    v, *_ = make(check_hard=False, check_similarity=False, check_nli=False)
+    v, *_ = make(check_hard=False, check_facts=False, check_similarity=False, check_nli=False)
     c = seg(sp, R.CONTEXT)
     assert v.validate(sp, {c.id: ""}, 0).passed
 
 
+# ---------------------------------------------------------------- F: related facts kept
+def test_related_facts_are_soft_spans_in_query_sentences(sp):
+    from aspo.scorer import related_facts
+    c = seg(sp, R.CONTEXT)
+    facts = {c.text[a:b] for a, b in related_facts(sp).get(c.id, [])}
+    # "revenue"/"Apple" link sentence 1 to the question; the URL sentence shares no word
+    assert {"$94.9 billion", "2024-10-31", "6%"} <= facts
+    assert "https://apple.com/newsroom" not in facts
+
+
+def test_dropping_a_related_fact_fails_f(sp):
+    v, *_ = make()
+    c = seg(sp, R.CONTEXT)
+    r = v.validate(sp, {c.id: c.text.replace(", up 6% from last year", "")}, 0)
+    assert r.failed == "facts" and r.checks["facts"].details[0]["fact"] == "6%"
+
+
+def test_dropping_an_unrelated_fact_passes_f(sp):
+    v, *_ = make(check_similarity=False, check_nli=False)
+    c = seg(sp, R.CONTEXT)
+    r = v.validate(sp, {c.id: c.text.replace(" See https://apple.com/newsroom for the full details.", "")}, 0)
+    assert r.passed and r.checks["facts"].passed
+
+
+def test_f_needs_a_query():
+    from aspo.scorer import related_facts
+    sp2 = segment("Context:\nApple earned $5 in 2024.", NO_SPACY)
+    assert related_facts(sp2) == {}
+
+
 # ---------------------------------------------------------------- S: similarity ≥ τ(C)
 def test_small_removal_passes_s_big_removal_fails(sp):
-    v, *_ = make(check_nli=False)
+    v, *_ = make(check_facts=False, check_nli=False)
     c = seg(sp, R.CONTEXT)
     small = drop_words(c.text, "strongly", "full")
     r = v.validate(sp, {c.id: small}, 1.0)
@@ -177,12 +207,12 @@ def test_small_removal_passes_s_big_removal_fails(sp):
 
 
 def test_threshold_depends_on_complexity(sp):
-    v, *_ = make(check_nli=False)
+    v, *_ = make(check_facts=False, check_nli=False)
     c = seg(sp, R.CONTEXT)
     keep = [c.text[a:b] for a, b in c.hard_intervals()]
     cand = {c.id: "Context:\nApple reported revenue of $94.9 billion. " + " ".join(keep)}
     cos = v.similarity(sp, cand)
-    v2, *_ = make(check_nli=False, tau0=cos - 0.01, tau1=cos + 0.01)
+    v2, *_ = make(check_facts=False, check_nli=False, tau0=cos - 0.01, tau1=cos + 0.01)
     assert v2.validate(sp, cand, 0.0).passed          # τ(0) below cos
     assert not v2.validate(sp, cand, 1.0).passed      # τ(1) above cos
 
@@ -289,7 +319,8 @@ def test_nli_results_are_cached(sp):
 
 # ---------------------------------------------------------------- config / ablation hooks
 def test_checks_can_be_switched_off(sp):
-    v, emb, nli = make(check_hard=False, check_question=False, check_similarity=False, check_nli=False)
+    v, emb, nli = make(check_hard=False, check_question=False, check_facts=False,
+                    check_similarity=False, check_nli=False)
     r = v.validate(sp, {s.id: "" for s in sp.segments}, 1.0)
     assert r.passed and r.checks == {} and r.tau is None
     assert emb.calls == [] and nli.calls == []
@@ -299,7 +330,7 @@ def test_no_short_circuit_runs_every_check(sp):
     v, *_ = make(short_circuit=False)
     s = seg(sp, R.SYSTEM)
     r = v.validate(sp, {s.id: "You are a helpful analyst."}, 0)
-    assert r.failed == "hard" and set(r.checks) == {"hard", "question", "similarity", "nli"}
+    assert r.failed == "hard" and set(r.checks) == {"hard", "question", "facts", "similarity", "nli"}
 
 
 def test_gate_skips_nli(sp):
@@ -307,7 +338,7 @@ def test_gate_skips_nli(sp):
     ins = seg(sp, R.INSTRUCTION)
     r = v.gate(sp, {ins.id: drop_words(ins.text, "below")}, 0)
     assert "nli" not in r.checks and nli.calls == []
-    assert set(r.checks) == {"hard", "question", "similarity"}
+    assert set(r.checks) == {"hard", "question", "facts", "similarity"}
 
 
 def test_unknown_segment_id_is_an_error(sp):

@@ -19,7 +19,7 @@ This is a final-year research project. [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_P
 | M3 Pilot removal scorer: IDF, leave-one-out drift, random | `aspo/scorer.py` | ✅ |
 | M4 Learned removal policy (REINFORCE) | `aspo/policy.py`, `training/` | ⏳ after the pilot |
 | M5 Normalize + validate-and-stop removal loop | `aspo/optimizers.py` | ✅ |
-| M6 Validator: H ∧ Q ∧ cos ≥ τ(C) ∧ NLI | `aspo/validator.py` | ✅ |
+| M6 Validator: H ∧ Q ∧ F ∧ cos ≥ τ(C) ∧ NLI | `aspo/validator.py` | ✅ |
 | M7 Model adapter (LiteLLM) | `aspo/adapters.py` | ⏳ **next** |
 | M8 Library call, OpenAI-compatible proxy, CLI, dashboard | `aspo/pipeline.py`, `server.py` | ⏳ |
 
@@ -107,11 +107,11 @@ savings(prompt, sp.to_text(candidate), model)   # M0: tokens before/after, reduc
 
 - **Input:** a prompt string, or OpenAI-style chat `messages`.
 - **Roles (11):** `system, instruction, context, example, question, format, code, data, history, tool_output, other`. They are decided by explicit structure (code fences, tags, headers, `Label:` lines), then few-shot patterns, then content rules, then position.
-- **Protected span kinds (12):** `code, url, email, path, placeholder, quoted, date, number, entity, negation, constraint, format`.
+- **Protected span kinds (13):** `code, url, email, path, placeholder, quoted, date, number, entity, negation, constraint, format, interrogative`. `interrogative` (question phrases such as "how much", "which", "when", or the "Is" of a yes/no question) is detected in QUESTION segments only.
 - **Two tiers:**
-  - **Hard** spans are never removed. They are NEGATION, CONSTRAINT, FORMAT, CODE and PLACEHOLDER spans anywhere, plus every span inside SYSTEM, INSTRUCTION, QUESTION, FORMAT, OTHER or CODE segments.
+  - **Hard** spans are never removed. They are NEGATION, CONSTRAINT, FORMAT, CODE, PLACEHOLDER and INTERROGATIVE spans anywhere, plus every span inside SYSTEM, INSTRUCTION, QUESTION, FORMAT, OTHER or CODE segments.
   - **Soft** spans are numbers, dates, entities, URLs, emails, paths and quotes inside context-like segments. Each soft span can only be removed whole, as one atomic unit.
-- `Segment.removal_units()` lists what may be removed: every word that doesn't touch a hard span, with each soft span as one unit. Markdown structure at the start of a line (`###`, `-`, `*`, `1.`, `a)`, `>`, `---`, table pipes) is never removable, so the layout survives. `Segment.text_without(units)` rebuilds the text without them.
+- `Segment.removal_units()` lists what may be removed: every word that doesn't touch a hard span, with each soft span as one unit. Markdown structure at the start of a line (`###`, `-`, `*`, `1.`, `a)`, `>`, `---`, table pipes) is never removable, and neither are section labels (the segment header such as `### Context` or `Question:`, whole heading lines, and line-start labels of up to four words ending in a colon, like `Leaflet:`), so the layout survives. `Segment.text_without(units)` rebuilds the text without them.
 - Rebuilding is exact: `sp.to_text()` (or `to_messages()`) returns the input byte for byte. `sp.to_text({seg_id: new_text})` swaps in new segment texts.
 - **Intake:** an empty prompt raises `EmptyPromptError`. A prompt longer than the model's context window is passed through unoptimised (`optimise=False, reason="too_long"`).
 - CLI: `python -m aspo examples/rag_prompt.txt` (table view), add `--json` for full JSON; `python -m aspo examples/chat.json` for chat messages.
@@ -158,7 +158,7 @@ The loop's state is just the set of removed units (`UnitRef = (segment id, index
 
    On a failure it restores the last passing version and halves k (backoff). It stops when even a single unit fails, when nothing removable is left, or when `target_reduction` is reached.
 
-   Question words are never removed (`protect_roles`), because NLI can't tell "How much did Services contribute…" from "How Services contribute…". `on_unit_failure="skip"` makes the loop keep a failing unit and carry on instead of stopping. It compresses more but loses answer facts (see below), so it is off by default.
+   A question of up to 30 words (`small_question_words`) loses no words, because NLI can't tell "How much did Services contribute…" from "How Services contribute…". When the analyzer labels the task *reasoning* (math, logic), the question loses no words whatever its length (`frozen_question_tasks`), because in a word problem one small word can change the answer ("increased the value by 150%"). Any other longer question can shrink, but its question phrases ("how much", "which", "when") are hard spans. Facts the answer probably needs (validator check F) are never offered for removal. `on_unit_failure="skip"` makes the loop keep a failing unit and carry on instead of stopping. It compresses more but loses answer facts (see below), so it is off by default.
 4. **Final check.** Hard spans and questions are checked again on the rebuilt output. If that fails, the original prompt is returned.
 
 `OptimizerConfig` doubles as the set of ablation hooks:
@@ -171,7 +171,9 @@ The loop's state is just the set of removed units (`UnitRef = (segment id, index
 | `backoff`, `max_backoffs`, `on_unit_failure`, `max_skips` | what happens after a failure |
 | `min_tokens`, `max_steps`, `target_reduction` | gates and stopping points |
 | `frozen_roles` | roles never touched, e.g. `{SYSTEM}` to keep provider prompt caching |
-| `protect_roles` | roles that are normalized but never lose words (default `{QUESTION}`) |
+| `protect_roles` | roles that are normalized but never lose words (default: none) |
+| `small_question_words` | QUESTION segments up to this many words lose no words (default 30) |
+| `frozen_question_tasks` | analyzer tasks whose QUESTION segments lose no words at any length (default `{REASONING}`) |
 | `normalize`, `fillers`, `json_minify`, `validate_normalized` | which normalize steps run, and whether P₀ is validated |
 
 **Measured with `eval/loop_probe.py`** (8 prompts, each with the facts an answer needs; `python -m eval.loop_probe`):
@@ -185,21 +187,41 @@ The loop's state is just the set of removed units (`UnitRef = (segment id, index
 | drift, skip (cap 10), τ0 .80 / .90 | 53.1 / 42.8% | 70.9 / 82.5% | 25 / 62% | 37–40 |
 | random, skip (cap 10) | 52.1% | 51.3% | 0% | 42.1 |
 | IDF query-aware + fact weight, skip (cap 3), τ0 .80 / .85 | 42.1 / 35.6% | 83.2 / 89.5% | 50 / 62% | 25–27 |
-| **IDF query-aware + fact weight, stop (default)** | **36.4%** | **87.5%** | **75%** | **19.1** |
+| **IDF query-aware + fact weight, stop (2026-12-03 default)** | **36.4%** | **87.5%** | **75%** | **19.1** |
+| **+ check F, long questions shrink (default since 2026-12-08)** | **28.9%** | **93.8%** | **88%** | **15.4** |
+
+**Measured on real benchmark prompts with `eval/real_probe.py`** (`python -m eval.real_probe [hotpotqa gsm8k longbench] [--n N] [--drift]`; samples cached in `data/`; no LLM is called, so "gold answer kept" means the answer string survived compression):
+
+| Dataset (items, mean words) | Config | TR | gold answer kept | extra | fell back | s / prompt |
+|---|---|---|---|---|---|---|
+| HotpotQA distractor (50, ≈940) | **default 2026-12-08** | **23.4%** | **80%** | 94% supporting titles | 2% | 0.8 |
+| | default 2026-12-03 | 28.9% | 76% | 93% | 0% | 0.6 |
+| | plain IDF, no F | 48.7% | 56% | 73% | 0% | 0.6 |
+| | random, F on | 20.3% | 84% | 89% | 4% | 0.4 |
+| GSM8K 8-shot (50, ≈780) | **default 2026-12-08** (reasoning questions frozen) | **52.5%** | 100% (29) | **100% test problem kept** | 0% | 0.9 |
+| | same, without the reasoning freeze | 52.8% | 100% | 10% | 0% | 0.9 |
+| | default 2026-12-03 | 52.6% | 100% | 100% | 0% | 0.6 |
+| | plain IDF, no F | 57.3% | 93% | 100% | 0% | 0.5 |
+| | random, F on | 17.0% | 86% | 100% | 0% | 0.3 |
+| LongBench MultiFieldQA-en (20, ≈4,500) | **default 2026-12-08** | **34.8%** | (2 items) | — | 5% | 12.7 |
+| | default 2026-12-03 | 41.6% | (2) | — | 0% | 13.6 |
+| | plain IDF, no F | 32.4% | (2) | — | 0% | 6.0 |
+| | random, F on | 6.8% | (2) | — | 5% | 3.4 |
 
 ### M6 Validator
 
-A candidate passes (formula 9) only if all four checks hold. The cheapest checks run first, and validation stops at the first failure:
+A candidate passes (formula 9) only if all five checks hold. The cheapest checks run first, and validation stops at the first failure:
 
 - **H:** every hard span is still there, verbatim and in order.
 - **Q:** no QUESTION or FORMAT segment has been removed entirely.
+- **F:** every *related fact* is still there, verbatim and in order. A related fact is a soft span (number, date, entity, URL …) in a sentence that shares a content word with the question or instruction. S alone could not see a lost fact (cos stays ≈ 0.95), so this check was added on 2026-12-08.
 - **S:** cos(e(P), e(P′)) ≥ τ(C). The embedding e is a chunked, length-weighted mean of all-MiniLM-L6-v2 vectors, so long prompts aren't truncated.
 - **N:** every changed instruction-type segment is entailed in both directions by `cross-encoder/nli-deberta-v3-small`, with p ≥ 0.05.
   - The 0.05 threshold comes from `eval/nli_probe.py`: on 48 labelled edits it let through 88% of meaning-preserving edits and 0% of meaning-losing ones. At 0.8 it let through only 46% of the meaning-preserving edits.
   - Rewriting instructions as statements before scoring was also tested, and performed worse.
 
 Other entry points:
-- `gate()` = H ∧ Q ∧ S, the reward gate for training M4.
+- `gate()` = H ∧ Q ∧ F ∧ S, the reward gate for training M4.
 - `final_check()` re-checks H and Q on the rebuilt output.
 - Every check can be switched off for ablations.
 - Measured speed (RTX 4050, warm): H and Q < 0.1 ms, S ≈ 40–50 ms per step, N ≈ 100 ms per changed instruction segment. Loading the models the first time takes ≈2 s (MiniLM) and ≈10 s (DeBERTa).
@@ -218,8 +240,11 @@ aspo/
   __main__.py                   segmenter CLI (becomes the main CLI in M8)
 eval/nli_probe.py               NLI threshold experiment (M6 decision)
 eval/loop_probe.py              loop configurations vs answer-fact retention (M5 decisions)
+eval/datasets.py                HotpotQA / LongBench / GSM8K samples (cached in data/)
+eval/real_probe.py              the loop on real benchmark prompts (pre-M7 check)
+data/                           the cached samples (raw downloads in data/raw/, git-ignored)
 examples/                       rag_prompt.txt, chat.json
-tests/                          one test file per module (427 tests; `slow` = real models)
+tests/                          one test file per module (452 tests; `slow` = real models)
 IMPLEMENTATION_PLAN.md          design, formulas, progress log (source of truth)
 PROJECT_OVERVIEW.md             plain-language explanation of the project
 BACKLOG.md                      open work and limitations per module

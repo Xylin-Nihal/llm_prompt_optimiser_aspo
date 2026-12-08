@@ -47,13 +47,14 @@ R = SegmentRole
 # Which protected-span detectors run for each role. Constraint/format sentence
 # detection only makes sense in instruction-like text; inside documents words
 # like "should" or "table" are ordinary content.
-_CONTENT_KINDS = frozenset(SpanKind) - {SpanKind.CONSTRAINT, SpanKind.FORMAT}
+_TASK_KINDS = frozenset(SpanKind) - {SpanKind.INTERROGATIVE}
+_CONTENT_KINDS = _TASK_KINDS - {SpanKind.CONSTRAINT, SpanKind.FORMAT}
 _ROLE_KINDS: dict[SegmentRole, frozenset[SpanKind]] = {
-    R.SYSTEM: frozenset(SpanKind),
-    R.INSTRUCTION: frozenset(SpanKind),
-    R.QUESTION: frozenset(SpanKind),
-    R.FORMAT: frozenset(SpanKind),
-    R.OTHER: frozenset(SpanKind),
+    R.SYSTEM: _TASK_KINDS,
+    R.INSTRUCTION: _TASK_KINDS,
+    R.QUESTION: frozenset(SpanKind),          # + INTERROGATIVE (question phrases)
+    R.FORMAT: _TASK_KINDS,
+    R.OTHER: _TASK_KINDS,
     R.EXAMPLE: _CONTENT_KINDS,
     R.CONTEXT: _CONTENT_KINDS,
     R.HISTORY: _CONTENT_KINDS,
@@ -439,7 +440,7 @@ class Segmenter:
         if seg.role is R.CODE or seg.meta.get("cue"):
             kind = SpanKind.CODE if seg.role is R.CODE else SpanKind.FORMAT
             return [ProtectedSpan(0, len(seg.text), kind, seg.text)]
-        kinds = _ROLE_KINDS.get(seg.role, frozenset(SpanKind))
+        kinds = _ROLE_KINDS.get(seg.role, _TASK_KINDS)
         spans = detect_protected_spans(seg.text, kinds=kinds, use_spacy=self.config.use_spacy)
         if seg.role is R.QUESTION and seg.meta.get("few_shot_query"):
             # keep the trailing answer cue (e.g. "A:") of an open few-shot query

@@ -75,7 +75,7 @@ QA_CAP = 0.75             # ... caps how much QA may gain from question form alo
 
 _CONTEXT_ROLES = (R.CONTEXT, R.DATA, R.TOOL_OUTPUT)
 _CONSTRAINT_KINDS = (SpanKind.NEGATION, SpanKind.CONSTRAINT, SpanKind.FORMAT)
-_TECH_KINDS = frozenset(SpanKind) - set(_CONSTRAINT_KINDS) - {SpanKind.QUOTED}
+_TECH_KINDS = frozenset(SpanKind) - set(_CONSTRAINT_KINDS) - {SpanKind.QUOTED, SpanKind.INTERROGATIVE}
 _MATH_EXPR = re.compile(r"\d\s*[+*/×÷^=<>]\s*\(?\d|\d\s+-\s+\d|\b\d+\s*%\s*of\b")
 _LABELLED_OUTPUT = re.compile(r"(?im)^\s*(?:sentiment|label|category|class)\s*:")
 _LIST_LINE = re.compile(r"(?m)^\s*(?:[-*•]|\d+[.)])\s+")

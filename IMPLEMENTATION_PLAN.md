@@ -4,7 +4,7 @@
 
 This plan is the single source of truth for the code and the paper. Where the paper draft and the plan disagree, the decision and the reason are recorded in §3.
 
-*Last updated: 2026-12-03 · Status: M0 Tokenizer ✅ · M1 Segmenter ✅ (tiers + intake) · M2 Analyzer (v1) ✅ · M3 Pilot scorer ✅ · M5 Normalize + loop ✅ · M6 Validator ✅ · policy, adapter, delivery ⏳*
+*Last updated: 2026-12-08 · Status: M0 Tokenizer ✅ · M1 Segmenter ✅ (tiers + intake) · M2 Analyzer (v1) ✅ · M3 Pilot scorer ✅ · M5 Normalize + loop ✅ · M6 Validator ✅ · policy, adapter, delivery ⏳*
 
 ---
 
@@ -102,8 +102,9 @@ Offline, the **policy training** loop (§7) produces π_θ. Online, π_θ is use
 Built and tested (§12). Two-tier mapping and intake (empty + context-window) done 2026-11-26. Still to add:
 - Simple language check. Non-English prompts use a "safe" preset (removal limited to filler only) until the multilingual extension.
 - **Two-tier protection** (span kinds are already detected; the tier mapping is new):
-  - **Hard:** NEGATION, CONSTRAINT and FORMAT spans in any role; every detected protected span inside INSTRUCTION, QUESTION, FORMAT or SYSTEM segments, whatever its kind; CODE blocks; PLACEHOLDERs anywhere. These are never removed or altered. The policy masks them out. Only the spans are hard, not the whole segment: the other words in an INSTRUCTION, QUESTION, FORMAT or SYSTEM segment can still be removed, and the NLI check (N in formula (9)) guards those removals. The Q check only requires that each QUESTION and FORMAT segment is not removed entirely.
+  - **Hard:** NEGATION, CONSTRAINT and FORMAT spans in any role; every detected protected span inside INSTRUCTION, QUESTION, FORMAT or SYSTEM segments, whatever its kind; CODE blocks; PLACEHOLDERs anywhere; INTERROGATIVE question phrases ("how much", "which", "when", an auxiliary opening a yes/no question), detected in QUESTION segments only (2026-12-08). These are never removed or altered. The policy masks them out. Only the spans are hard, not the whole segment: the other words in an INSTRUCTION, QUESTION, FORMAT or SYSTEM segment can still be removed, and the NLI check (N in formula (9)) guards those removals. The Q check only requires that each QUESTION and FORMAT segment is not removed entirely.
   - **Soft:** NUMBER, DATE, ENTITY, URL, EMAIL, PATH and QUOTED spans in CONTEXT, DATA, HISTORY, TOOL_OUTPUT or EXAMPLE segments. Each soft span is an **atomic unit**: all of its words are removed together or none are, so it is always either verbatim or entirely gone, never altered. Soft-span retention is reported as a metric.
+- **Non-removable layout** (not hard spans, so they do not count toward the constraint factor): line-start structure markers (2026-11-30) and **section labels** (2026-12-08): a segment's header ("### Context", "Question: "), every Markdown heading line in full, and a line-start label of up to four words ending in a colon ("Leaflet:", "Customer message:").
 
 ### M2 — Intent & Complexity Analyzer `aspo/analyzer.py` ✅ v1
 Built: 10 task types, role-weighted lexical cues plus structural features, a softmax, a six-factor complexity score, explanation signals and a feature vector (§12). To add:
@@ -143,6 +144,7 @@ Built: 10 task types, role-weighted lexical cues plus structural features, a sof
 A candidate P′ passes (formula (9)) only if all of these hold:
 1. every hard span is present verbatim;
 2. every QUESTION and FORMAT segment is still present;
+2b. **F (2026-12-08):** every *related fact* is still present verbatim and in order. A related fact is a soft span in a sentence that shares at least one content word (5-letter stem) with the QUESTION or INSTRUCTION text;
 3. cos(e(P), e(P′)) ≥ τ(C);
 4. every instruction-bearing segment changed by a removal or rewrite passes bidirectional NLI entailment against its original (`cross-encoder/nli-deberta-v3-small`, p ≥ 0.05, chosen by `eval/nli_probe.py`).
 
@@ -153,14 +155,14 @@ Validator frequency f: 1 in the pilot. Later, f is measured (for example 1, 2, 4
 **Build plan (agreed 2026-11-27)**
 
 - **Input:** the original `SegmentedPrompt` plus `{segment_id: new_text}` (the format `to_text()` / `to_messages()` already take). The C value comes from M2.
-- **Check order:** H → Q → S → N, cheapest first. Short-circuit at the first failure inside the loop; `short_circuit=False` computes every value for the evaluation.
+- **Check order:** H → Q → F → S → N, cheapest first (F added 2026-12-08). Short-circuit at the first failure inside the loop; `short_circuit=False` computes every value for the evaluation.
 - **H:** the merged hard intervals of each segment appear verbatim, in their original order, in that segment's new text.
 - **Q:** each QUESTION and FORMAT segment still has non-blank text.
 - **S:** cos(e(P), e(P′)) ≥ τ(C) = 0.80 + 0.15·C. **Decision: chunked mean.** e(P) = the length-weighted mean of MiniLM embeddings over chunks below 256 word pieces, taken segment by segment, because all-MiniLM-L6-v2 truncates at 256. Embeddings are cached by chunk text, so unchanged segments are free.
 - **N:** **Decision: built now, on by default, with a switch.** Bidirectional entailment, p ≥ 0.05 (was 0.8; see the 2026-11-27 NLI decision below), with `cross-encoder/nli-deberta-v3-small`, on every changed segment whose role is INSTRUCTION, QUESTION, FORMAT, SYSTEM or **OTHER** (decision: OTHER included, matching its hard tier). Cached by (premise, hypothesis).
 - **Final check:** H and Q on the rebuilt output text or messages. If it fails, the original is returned with the reason.
 - **Output:** `ValidationResult`: `passed`, the first failed check (used as the stop reason), and for each check its value, threshold, details and time. Also reports soft-span retention as a metric.
-- **Ablation hooks:** turn each check on or off; set τ0, τ1 and the NLI threshold; `gate()` = H ∧ Q ∧ S (the M4 reward gate G).
+- **Ablation hooks:** turn each check on or off; set τ0, τ1 and the NLI threshold; `gate()` = H ∧ Q ∧ F ∧ S (the M4 reward gate G).
 - **Models:** the embedder and the NLI model sit behind small interfaces. Unit tests use fake deterministic models; integration tests use the real ones (skipped if they are not installed). GPU if available. **Decision: CUDA build of PyTorch** in `.venv`, which M4 needs anyway.
 - **Files:** `aspo/validator.py`, `tests/test_validator.py`. sentence-transformers goes in the `[nlp]` extra.
 - **Risks to measure:** NLI may score shortened text too low and reject too often (measure on the examples). DeBERTa truncates at 512 tokens, so very long instruction segments are only partly checked.
@@ -205,9 +207,11 @@ LiteLLM, giving one interface for OpenAI, Anthropic, Gemini and Ollama. Passes s
 (6)   worthwhile iff  t_ASPO + t_LLM(P′) < t_LLM(P);   ΔCost = (T_M(P) − T_M(P′))·p_in        (Eq. 9 in the paper draft)
 (7)   w*       = argmin_{w′∈W(w)} T_M(w′)  s.t.  T_M(w′) < T_M(w),  sim(w, w′) ≥ δ_lex       optional lexical rewrite
 (8)   Gate:    T_M(P) < T_min (default 200) → return P unchanged
-(9)   V(P′)    = 1  iff  H(P′) ∧ Q(P′) ∧ [cos(e(P), e(P′)) ≥ τ(C)] ∧ N(P′)
+(9)   V(P′)    = 1  iff  H(P′) ∧ Q(P′) ∧ F(P′) ∧ [cos(e(P), e(P′)) ≥ τ(C)] ∧ N(P′)
         H: every hard span present verbatim
         Q: every QUESTION and FORMAT segment present
+        F: every related fact present verbatim, in order (2026-12-08):
+           Facts(P) = { soft span f in sentence s : stems(s) ∩ stems(QUESTION ∪ INSTRUCTION) ≠ ∅ }
         N: bidirectional NLI entailment, p ≥ 0.05, for every changed instruction segment
 (10)  Removal loop:  P_0 = Normalize(P);  for t = 1, 2, …
         R_t   = removable units of P_{t−1}       (words not overlapping a hard span; each soft span = one unit)
@@ -219,10 +223,12 @@ LiteLLM, giving one interface for OpenAI, Anthropic, Gemini and Ollama. Passes s
         with backoff: on V(P_t) = 0, P_t := P_{t−1} and k_cap := ⌊k_t/2⌋ (k_{t+1} = min(k_{t+1}, k_cap));
         stop when the failing batch has one unit (or after max_backoffs failures)
         option on_unit_failure = skip: keep that unit for good and continue (≤ max_skips); not the default
-        words of QUESTION segments are never removed (protect_roles)
+        QUESTION segments of ≤ 30 words, or of any length when M2's task is REASONING, lose no words;
+        other (longer) questions keep their question phrases
+        (INTERROGATIVE hard spans) (2026-12-08); units overlapping a related fact (F) are never ranked
 (12)  Reward (per candidate P′, used in training and tuning):
         R(P′) = G(P′) · [ w_c · (T_M(P) − T_M(P′)) / T_M(P)  +  w_q · cos(e(P), e(P′)) ]
-        G(P′) = 1  iff  H(P′) ∧ Q(P′) ∧ [cos(e(P), e(P′)) ≥ τ(C)]   (the validator (9) without N); otherwise 0
+        G(P′) = 1  iff  H(P′) ∧ Q(P′) ∧ F(P′) ∧ [cos(e(P), e(P′)) ≥ τ(C)]   (the validator (9) without N); otherwise 0
         With hard-span masking on, H and Q always hold, so the τ(C) term is what rejects candidates;
         H and Q matter in the "masking off" ablation.
         w_c + w_q = 1;  grid over w_c ∈ {0.5, 0.6, 0.7, 0.8, 0.9}, tuned on the validation split
@@ -248,7 +254,7 @@ Note on formula (11): the stop point assumes that once a step fails, later steps
 | Validator frequency f | every step in the pilot; once the pilot is stable, sweep f and measure accuracy loss and cost for each setting |
 | Constraints | hard gate (formula (12), G), not a weighted reward term |
 | Training mode | one-shot REINFORCE, as in TACO-RL: one sampled candidate per prompt, one reward; the iterative loop is used only at inference |
-| Reward gate | H ∧ Q ∧ cos ≥ τ(C), i.e. the validator without NLI (NLI too costly in training) |
+| Reward gate | H ∧ Q ∧ F ∧ cos ≥ τ(C), i.e. the validator without NLI (NLI too costly in training) |
 | Starting checkpoint | LLMLingua-2 multilingual BERT-base; XLM-RoBERTa-large as an optional extra run |
 | Compute | laptop RTX 4050 (6 GB VRAM) for development and short runs; Kaggle (16 GB GPU) for full training; Colab as fallback |
 | Reward weights | w_c and w_q only; tuned on the validation split with the grid above; never on the test split |
@@ -449,3 +455,32 @@ Dependencies stay optional so the core runs without heavy libraries: `[tok]` tik
 - Remaining misses with the default: multi-word answers trimmed inside ("three times a day" → "three times day", "Thirty Years' War"). Fixed along the way: `OptimizeResult.tau` was None whenever the last check failed (`ValidationResult.__bool__`).
 
 **Tests:** 427 passing (48 segmenter/protected-span + 33 analyzer + 43 tokenizer + 163 tiers + 22 intake + 35 validator + 42 scorer + 41 optimizer; 6 load the real models and are marked `slow`).
+
+### ✅ 2026-12-08 decisions: question phrases, check F, section labels, real-data probe
+- **Decisions (user):** (1) stop stays the default on a single-unit failure. (2) Only small questions are frozen; long ones can shrink but keep their question phrases. (3b) Facts in sentences related to the question/instruction can never be removed. (4) Section labels are always kept. (5) Test on real data before M7.
+- **M1:** span kind `INTERROGATIVE` (QUESTION segments only, always hard); `Segment.section_labels()` (header, heading lines, ≤ 4-word line-start labels ending in ":"), left out of `removal_units()`.
+- **M5:** `protect_roles` defaults to empty; `small_question_words = 30` freezes QUESTION segments up to 30 words; `frozen_question_tasks = {REASONING}` freezes QUESTION segments of any length when M2 labels the task reasoning (decided after the real-data probe, see below); units overlapping a related fact are not ranked.
+- **M6:** check **F** (formula (9)): Facts(P) = soft spans in sentences sharing a content stem with QUESTION ∪ INSTRUCTION, required verbatim and in order. Order H → Q → F → S → N; `gate()` = H ∧ Q ∧ F ∧ S. `scorer.related_facts()`, cached per prompt in the validator.
+- **loop_probe (8 own prompts):** 2026-12-03 default 35.6% TR / 87.5% facts / 75% complete → with F **28.9% / 93.8% / 88%**. The 8 questions are all short, so the question rule changes nothing there. Remaining miss: "three times a day" (not a soft span).
+- **Real-data probe** (`eval/real_probe.py`, `eval/datasets.py`; samples cached in `data/`, seed 0; gpt-4o-mini token counts; gold answer counted only when it occurs verbatim in the prompt):
+
+| Dataset (items, mean words) | Config | TR | gold answer kept | extra | fell back | s / prompt |
+|---|---|---|---|---|---|---|
+| HotpotQA distractor (50, ≈940) | **default 2026-12-08** | **23.4%** | **80%** | 94% supporting titles | 2% | 0.8 |
+| | default 2026-12-03 | 28.9% | 76% | 93% | 0% | 0.6 |
+| | plain IDF, no F | 48.7% | 56% | 73% | 0% | 0.6 |
+| | random, F on | 20.3% | 84% | 89% | 4% | 0.4 |
+| GSM8K 8-shot (50, ≈780) | **default 2026-12-08** (reasoning questions frozen) | **52.5%** | 100% (29) | **100% test problem kept** | 0% | 0.9 |
+| | same, without the reasoning freeze | 52.8% | 100% | 10% | 0% | 0.9 |
+| | default 2026-12-03 | 52.6% | 100% | 100% | 0% | 0.6 |
+| | plain IDF, no F | 57.3% | 93% | 100% | 0% | 0.5 |
+| | random, F on | 17.0% | 86% | 100% | 0% | 0.3 |
+| LongBench MultiFieldQA-en (20, ≈4,500) | **default 2026-12-08** | **34.8%** | (2 items) | — | 5% | 12.7 |
+| | default 2026-12-03 | 41.6% | (2) | — | 0% | 13.6 |
+| | plain IDF, no F | 32.4% | (2) | — | 0% | 6.0 |
+| | random, F on | 6.8% | (2) | — | 5% | 3.4 |
+
+- **Findings.** (a) F raises HotpotQA answer retention 76% → 80% for 5.5 points of TR; plain IDF without F loses almost half the answers. (b) The remaining HotpotQA losses are answers that are not soft spans ("a minor basilica", "two or three acts", "The Ansonia Hotel": entity rules miss the article) and almost all stop at NLI on the instruction, i.e. after the answer was already gone; F cannot see them. (c) Random with F keeps answers as well as the default at similar TR on HotpotQA: F, not the IDF ranking, carries most of the retention there. (d) GSM8K problems are 26–90 words (median 47; 45 of 50 over 30), so the length rule alone let them shrink (only 10% kept intact), e.g. "Josh decides try flipping house. buys house $80,000 puts $50,000 repairs. increased value house 150%. How much profit make?": "by 150%" lost its "by", and no check can see that. **Fixed by the reasoning freeze** (next item). The exemplars are still cut to keywords (≈53% TR); whether that hurts accuracy needs M7. ("Kept" ignores whitespace: normalize collapses GSM8K's double spaces.) (e) LongBench: 35% TR at ≈13 s per 6k-token prompt; answers are free-form, so retention needs M7.
+- **Decision (user, option B): reasoning questions are frozen whatever their length** (`frozen_question_tasks = {REASONING}`, reasoning only, not code). The analyzer labels all 50 GSM8K prompts reasoning and all 70 HotpotQA/LongBench prompts rag_qa, so the rule changes math prompts only. Cost on GSM8K: TR 52.8% → 52.5%; test problems kept intact 10% → 100%. If M2 mislabels a math prompt, the 30-word rule still applies. Rejected: keep as is (A), raise the word limit (C, undoes decision 2), wait for M7 (D).
+
+**Tests:** 452 (446 fast + 6 slow): 34 segmenter + 14 protected + 33 analyzer + 43 tokenizer + 181 tiers + 22 intake + 39 validator + 42 scorer + 44 optimizer.

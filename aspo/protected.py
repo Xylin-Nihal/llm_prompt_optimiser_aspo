@@ -19,7 +19,21 @@ from functools import lru_cache
 from .lexicon import ENTITY_STOPWORDS, IMPERATIVE_VERBS, SMALL_NUMBER_WORDS
 from .types import ATOMIC_KINDS, ProtectedSpan, SpanKind
 
-ALL_KINDS = frozenset(SpanKind)
+#: Kinds detected by default. INTERROGATIVE is opt-in: the segmenter asks for it in
+#: QUESTION segments only (a "what" in a document is not a question phrase).
+ALL_KINDS = frozenset(SpanKind) - {SpanKind.INTERROGATIVE}
+
+# Question phrases (decided 2026-12-08): a wh-phrase anywhere, or an auxiliary that
+# opens a sentence ending in "?" (yes/no question). They tell the model what kind of
+# answer is wanted, so they are hard in QUESTION segments.
+_WH = re.compile(
+    r"\b(?:how\s+(?:much|many|long|often|far|old|big|large|soon|come)"
+    r"|what\s+(?:kind|type|sort)\s+of|what|which|who|whom|whose|when|where|why|how|whether)\b",
+    re.IGNORECASE)
+_YESNO = re.compile(
+    r"(?:^|(?<=[.!?:]\s)|(?<=\n))\s*((?:is|are|was|were|do|does|did|can|could|will|would|should"
+    r"|shall|has|have|had|may|might|must)\b)[^.!?\n]*\?",
+    re.IGNORECASE)
 
 # --------------------------------------------------------------------- patterns
 _FENCE = re.compile(r"(?ms)^[ \t]*(```|~~~)[^\n]*\n.*?(?:^[ \t]*\1[ \t]*$|\Z)")
@@ -161,6 +175,12 @@ def detect_protected_spans(
                 s = _clause_start(text, m.start(), 300, _SENT_BOUNDARY)
                 e = _clause_end(text, m.end(), 300, _SENT_BOUNDARY)
                 add(s, e, kind)
+
+    if SpanKind.INTERROGATIVE in kinds:
+        for m in _WH.finditer(text):
+            add(m.start(), m.end(), SpanKind.INTERROGATIVE)
+        for m in _YESNO.finditer(text):
+            add(m.start(1), m.end(1), SpanKind.INTERROGATIVE)
 
     if SpanKind.ENTITY in kinds:
         for s, e in _regex_entities(text):
