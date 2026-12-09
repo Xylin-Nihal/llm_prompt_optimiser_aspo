@@ -31,6 +31,7 @@ from .types import (
 from .validator import CheckResult, ValidationResult, Validator, ValidatorConfig, tau
 
 __all__ = [
+    "optimize",
     "optimize_prompt",
     "OptimizerConfig",
     "OptimizeResult",
@@ -78,3 +79,19 @@ __all__ = [
     "RemovalUnit",
 ]
 __version__ = "0.1.0"
+
+_VALIDATORS: dict = {}
+
+
+def optimize(prompt, model: str = "gpt-4o-mini", *, validator_config: ValidatorConfig | None = None,
+             **config) -> OptimizeResult:
+    """Library entry point (M8): ``aspo.optimize(prompt, model)`` -> OptimizeResult.
+
+    ``prompt`` is a string or a list of chat messages; ``result.output`` has the same
+    shape and is the original whenever nothing passed the validator. ``config`` takes
+    any OptimizerConfig field (``scorer``, ``k``, ``min_tokens``, ...). The validator's
+    models load once per process and are reused across calls."""
+    key = repr(validator_config)
+    if key not in _VALIDATORS:
+        _VALIDATORS[key] = Validator(validator_config or ValidatorConfig())
+    return optimize_prompt(prompt, model, validator=_VALIDATORS[key], config=OptimizerConfig(**config))

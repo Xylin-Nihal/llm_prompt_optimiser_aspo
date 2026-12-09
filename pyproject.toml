@@ -10,6 +10,9 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
 
+[project.scripts]
+aspo = "aspo.__main__:main"
+
 [project.optional-dependencies]
 tok = ["tiktoken>=0.7", "tokenizers>=0.19"]
 serve = ["litellm>=1.50"]

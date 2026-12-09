@@ -73,6 +73,10 @@ def _get(obj: Any, *path: str | int, default: Any = None) -> Any:
     return default if obj is None else obj
 
 
+def _is_claude(model: str) -> bool:
+    return "claude" in model.lower()
+
+
 def _is_ollama(model: str) -> bool:
     return model.lower().startswith(("ollama/", "ollama_chat/"))
 
@@ -194,7 +198,7 @@ class ModelAdapter:
     def complete(self, prompt: Prompt, **params: Any) -> Completion:
         messages, call = self._prepare(prompt, params)
         key = None
-        if self.cache is not None and call["temperature"] == 0:
+        if self.cache is not None and call.get("temperature", 0) == 0:
             key = ResponseCache.key(self.model, messages, call)
             hit = self.cache.get(key)
             if hit is not None:
@@ -226,6 +230,14 @@ class ModelAdapter:
         if cfg.check_window and window and counted + call["max_tokens"] > window:
             raise ContextWindowError(f"{counted} prompt + {call['max_tokens']} answer tokens "
                                      f"> {window} for {self.model}")
+        if _is_claude(self.model):
+            # current Claude models reject sampling parameters (400): default sampling,
+            # responses cached so every answer is generated once. Haiku 5.5 accepts
+            # thinking "disabled" (effort high or below), which keeps answers short like
+            # the other targets.
+            call.pop("temperature", None)
+            if "haiku-5" in self.model.lower():
+                call.setdefault("thinking", {"type": "disabled"})
         if _is_ollama(self.model) and "num_ctx" not in call:
             need = cfg.num_ctx or 1024 * math.ceil((counted * 1.1 + call["max_tokens"] + 256) / 1024)
             call["num_ctx"] = max(2048, need)

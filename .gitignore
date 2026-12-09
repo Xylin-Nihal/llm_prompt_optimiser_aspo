@@ -6,3 +6,15 @@ __pycache__/
 results/
 data/raw/
 .env
+
+# secrets
+.env
+.env.*
+
+# paper (kept out of the repo)
+paper/
+PAPER_PLAN.md
+TokenWise_*
+*.docx
+*.pdf
+~$*
