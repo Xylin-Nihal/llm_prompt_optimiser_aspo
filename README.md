@@ -7,7 +7,7 @@ TokenWise is model-agnostic middleware that cuts the number of tokens in an LLM 
 3. Check every step with a validator: hard spans kept, question and format kept, meaning similar enough for the task, instructions still entailed.
 4. On the first failed check, **restore the last passing version and stop**.
 
-This is a final-year research project. [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) is the source of truth for the design and every formula. [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md) explains the project in plain words. [BACKLOG.md](BACKLOG.md) lists what is still open in each module.
+This is a final-year research project. [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) is the source of truth for the design and every formula. [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md) explains the project in plain words. [BACKLOG.md](BACKLOG.md) lists what is still open in each module. [result.md](result.md) collects every measured result so far and maps it to the paper's tables.
 
 ## Status
 
@@ -290,6 +290,7 @@ tests/                          one test file per module (489 tests; `slow` = re
 IMPLEMENTATION_PLAN.md          design, formulas, progress log (source of truth)
 PROJECT_OVERVIEW.md             plain-language explanation of the project
 BACKLOG.md                      open work and limitations per module
+result.md                       all results so far, mapped to the paper's tables
 ```
 
 ## Known limitations (so far)

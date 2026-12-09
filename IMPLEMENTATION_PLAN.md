@@ -527,3 +527,8 @@ Dependencies stay optional so the core runs without heavy libraries: `[tok]` tik
   (e) Formula (6) on this laptop: t_ASPO (1.5–66 s, LongBench longest) is of the same order as local t_LLM (3–20 s), so compression rarely pays in latency here; the saving that matters is $ and tokens with paid APIs. The first original call per run includes model loading, which inflates t_LLM(P).
 
 **Tests:** 489 (482 fast + 7 slow, after the brevity cues): 34 segmenter + 25 protected + 33 analyzer + 43 tokenizer + 181 tiers + 22 intake + 39 validator + 42 scorer + 44 optimizer + 18 adapters + 8 answer scoring.
+
+### ✅ Full answer probe, Qwen2.5-7B (2026-12-09)
+- After the brevity fix, on the full development sample (50 HotpotQA, 50 GSM8K, 20 LongBench; `results/answer_probe_full_ollama_qwen2.5_7b.*`): GSM8K 48.5% TR, EM 94 → 96; without the reasoning freeze EM 94 → 72 (0 better / 11 worse, sign test p = 0.001); exemplars kept: no difference. HotpotQA 27.8% TR, F1 −11.7 (p = 0.07); LongBench 34.1% TR, F1 −13.2 with check F vs −19.3 without. Replies are as short as before (brevity fix works). Llama full run still to do (its 10-item run predates the fix).
+- All results and their mapping to the paper's tables, plus the list of paper corrections, are in **result.md**.
+
